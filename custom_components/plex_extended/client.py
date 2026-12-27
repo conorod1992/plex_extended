@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, TypeVar
 from urllib.parse import urlencode
@@ -28,6 +29,7 @@ from .const import (
 )
 
 _T = TypeVar("_T")
+_switched_user: ContextVar[int | None] = ContextVar("plex_extended_user", default=None)
 
 
 class PlexExtendedError(Exception):
@@ -40,6 +42,14 @@ class PlexExtendedAuthenticationError(PlexExtendedError):
 
 class PlexExtendedConnectionError(PlexExtendedError):
     """Raised when Plex cannot be reached."""
+
+
+def positive_rating_key(value: Any) -> int:
+    """Only integer keys select local metadata in PlexAPI. Strings are URLs."""
+    text = str(value)
+    if text.isascii() and text.isdecimal() and len(text) <= 19 and int(text) > 0:
+        return int(text)
+    raise PlexExtendedError("rating_key must be a positive local Plex numeric ID")
 
 
 def _iso(value: Any) -> str | None:
@@ -73,6 +83,7 @@ class PlexExtendedClient:
         self.entry = entry
         self._server: PlexServer | None = None
         self._lock = asyncio.Lock()
+        self._plex_extended_user_servers: dict[int, PlexServer] = {}
 
     @property
     def server_name(self) -> str:
@@ -115,7 +126,27 @@ class PlexExtendedClient:
         """Release the connected Plex server object."""
         async with self._lock:
             self._server = None
+            self._plex_extended_user_servers.clear()
             self.__dict__.pop("_plex_extended_account", None)
+
+    def _run_operation(self, operation: Callable[[], _T]) -> _T:
+        """Scope switched credentials to this executor operation, including lazy loads."""
+        token = _switched_user.set(None)
+        try:
+            return operation()
+        except Unauthorized as err:
+            account_id = _switched_user.get()
+            if account_id is None:
+                raise
+            self._plex_extended_user_servers.pop(account_id, None)
+            # systemAccounts() is cached. Only a fresh failure warrants reauth.
+            self._require_server().query("/accounts")
+            raise PlexExtendedError(
+                f"Plex rejected the session for user {account_id}. "
+                "The next request will obtain a new session."
+            ) from err
+        finally:
+            _switched_user.reset(token)
 
     async def _async_run(
         self,
@@ -127,7 +158,7 @@ class PlexExtendedClient:
         try:
             async with self._lock:
                 return await self.hass.async_add_executor_job(
-                    partial(func, *args, **kwargs)
+                    self._run_operation, partial(func, *args, **kwargs)
                 )
         except Unauthorized as err:
             self.entry.async_start_reauth(self.hass)
@@ -306,8 +337,10 @@ class PlexExtendedClient:
             pass
 
         account_id = getattr(item, "accountID", None)
+        rating_key = getattr(item, "ratingKey", None)
+        kind = getattr(item, "type", None)
         data: dict[str, Any] = {
-            "rating_key": str(getattr(item, "ratingKey", "")) or None,
+            "rating_key": str(rating_key) if rating_key is not None else None,
             "type": getattr(item, "type", None),
             "title": getattr(item, "title", None),
             "year": getattr(item, "year", None),
@@ -315,12 +348,13 @@ class PlexExtendedClient:
             "library_id": getattr(item, "librarySectionID", None),
             "parent_title": getattr(item, "parentTitle", None),
             "grandparent_title": getattr(item, "grandparentTitle", None),
-            "season": getattr(item, "parentIndex", None),
-            "episode": (
-                getattr(item, "index", None)
-                if getattr(item, "type", None) == "episode"
-                else None
+            "season": (
+                getattr(item, "index", None) if kind == "season"
+                else getattr(item, "parentIndex", None) if kind == "episode" else None
             ),
+            "episode": getattr(item, "index", None) if kind == "episode" else None,
+            "disc": getattr(item, "parentIndex", None) if kind == "track" else None,
+            "track": getattr(item, "index", None) if kind == "track" else None,
             "duration_ms": duration,
             "view_offset_ms": view_offset,
             "progress_percent": progress,
@@ -557,6 +591,14 @@ class PlexExtendedClient:
             args.append(("librarySectionID", str(section_id)))
         return f"/status/sessions/history/all?{urlencode(args)}"
 
+    def _serialize_history(self, item: Any, **kwargs: Any) -> dict[str, Any]:
+        """A play event does not establish current state or lifetime play count."""
+        data = self._serialize_item(item, **kwargs)
+        for field in ("watched", "view_count", "progress_percent", "view_offset_ms"):
+            data.pop(field, None)
+        data["event"] = "viewed"
+        return data
+
     def _recently_watched(
         self,
         limit: int,
@@ -566,6 +608,8 @@ class PlexExtendedClient:
         include_summary: bool,
         library_id: str | int | None = None,
         user_id: str | int | None = None,
+        *,
+        all_users: bool = False,
     ) -> dict[str, Any]:
         """Return Plex watch history, paging until requested filtered results are filled."""
         server = self._require_server()
@@ -573,6 +617,8 @@ class PlexExtendedClient:
         section = self._section(library, library_id)
         users = self._user_map()
         account_id = self._resolve_user_id(users, user, user_id)
+        if account_id is None and not all_users:
+            raise PlexExtendedError("Select a Plex history user or configure a default user")
         types = set(media_types or [])
 
         history_key = self._history_key(
@@ -595,6 +641,8 @@ class PlexExtendedClient:
                 break
 
             for item in page:
+                if account_id is not None and getattr(item, "accountID", None) != account_id:
+                    continue
                 if types and getattr(item, "type", None) not in types:
                     continue
                 matched.append(item)
@@ -609,7 +657,7 @@ class PlexExtendedClient:
             "success": True,
             "count": len(matched),
             "results": [
-                self._serialize_item(
+                self._serialize_history(
                     item,
                     include_summary=include_summary,
                     users=users,
@@ -731,7 +779,7 @@ class PlexExtendedClient:
     ) -> dict[str, Any]:
         """Return details for a Plex rating key."""
         target_server = server or self._require_server()
-        item = target_server.fetchItem(rating_key)
+        item = target_server.fetchItem(positive_rating_key(rating_key))
         return {
             "success": True,
             "result": self._serialize_item(

@@ -16,7 +16,7 @@ Read tools are available when native Assist tools are enabled for the server:
 - `plex_extended__tv_catch_up`
 - `plex_extended__related_media`
 - `plex_extended__recently_added`
-- `plex_extended__recently_watched`
+- `plex_extended__recently_watched` requires a default Plex user or an explicit user name or ID. It returns viewing events for that user only.
 - `plex_extended__continue_watching`
 - `plex_extended__on_deck`
 - `plex_extended__media_details`

@@ -236,6 +236,7 @@ def test_filtered_history_pages_until_requested_results_are_filled() -> None:
         None,
         ["movie"],
         False,
+        all_users=True,
     )
 
     assert [item["title"] for item in result["results"]] == ["Alien", "Aliens"]

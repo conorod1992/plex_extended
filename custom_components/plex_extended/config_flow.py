@@ -331,7 +331,7 @@ class PlexExtendedOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Configure Plex user context and native Assist exposure."""
-        client = self.config_entry.runtime_data
+        client = getattr(self.config_entry, "runtime_data", None)
         if not isinstance(client, PlexExtendedClient):
             return self.async_abort(reason="not_loaded")
 

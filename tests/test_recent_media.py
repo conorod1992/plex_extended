@@ -305,6 +305,7 @@ def test_history_honors_since_and_before_while_paging() -> None:
         _client(server),
         {
             "since": "2026-09-07T15:00:00+00:00",
+            "user_id": 1,
             "before": "2026-09-07T18:00:00+00:00",
             "media_types": ["movie"],
             "limit": 10,
@@ -390,3 +391,27 @@ def test_recently_added_default_uses_same_type_with_or_without_window() -> None:
     )
     assert [item["title"] for item in plain["results"]] == ["Resident Alien"]
     assert plain["results"] == bounded["results"]
+
+
+@pytest.mark.parametrize("window", [{}, {"since": "2026-01-01"}])
+def test_history_requires_scope_and_excludes_other_accounts(window):
+    viewed = datetime(2026, 9, 7, 17, tzinfo=ZoneInfo("UTC"))
+    other = _history("Other", viewed)
+    other.accountID = 7
+    server = FakeServer([], [other, _history("Mine", viewed)])
+    client = _client(server)
+    with pytest.raises(PlexExtendedError, match="default user"):
+        _recently_watched(client, window)
+    with pytest.raises(PlexExtendedError, match="cannot be combined"):
+        _recently_watched(client, dict(window, all_users=True, user_id=1))
+    assert not server.fetch_calls
+
+    client.entry.options[const.CONF_DEFAULT_USER_ID] = 1
+    scoped = _recently_watched(client, window)
+    assert "accountID=1" in server.fetch_calls[-1]["key"]
+    assert [row["title"] for row in scoped["results"]] == ["Mine"]
+    assert scoped["results"][0]["event"] == "viewed"
+    assert "view_count" not in scoped["results"][0]
+    household = _recently_watched(client, dict(window, all_users=True))
+    assert "accountID" not in server.fetch_calls[-1]["key"]
+    assert household["count"] == 2

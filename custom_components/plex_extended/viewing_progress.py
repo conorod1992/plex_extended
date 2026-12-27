@@ -9,7 +9,7 @@ from typing import Any
 from plexapi.exceptions import Unauthorized
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .user_context import resolve_user_context
 
 
@@ -147,8 +147,8 @@ def _resolve_show(
     server = server or client._require_server()
     section = _resolve_tv_section(client, server, library, library_id)
 
-    if rating_key:
-        show = server.fetchItem(rating_key)
+    if rating_key is not None:
+        show = server.fetchItem(positive_rating_key(rating_key))
         if str(getattr(show, "type", "")) != "show":
             raise PlexExtendedError(f"Plex rating key {rating_key} is not a TV show")
         if section is not None and str(getattr(show, "librarySectionID", "")) != str(
@@ -272,6 +272,8 @@ def _watch_status(
 ) -> dict[str, Any]:
     """Return viewing progress for one TV show."""
     include_summary = bool(criteria.get("include_summary", True))
+    if "rating_key" in criteria:
+        positive_rating_key(criteria["rating_key"])
     include_seasons = bool(criteria.get("include_seasons", True))
     include_specials = bool(criteria.get("include_specials", False))
     context = resolve_user_context(

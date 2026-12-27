@@ -56,8 +56,5 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a Plex Extended config entry and release cached Plex contexts."""
     client = entry.runtime_data
-    cache = getattr(client, "_plex_extended_user_servers", None)
-    if cache is not None:
-        cache.clear()
     await client.async_close()
     return True

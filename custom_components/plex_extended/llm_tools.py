@@ -334,8 +334,8 @@ class RecentlyWatchedPlexTool(PlexTool):
     name = "plex_extended__recently_watched"
     description = (
         "Return Plex watch history, optionally filtered by library, media type, and an "
-        "exact since/before or within_days time window. The configured default Plex user "
-        "is used when present; user or user_id can explicitly override it."
+        "exact since/before or within_days time window. Supply user or user_id "
+        "unless a default Plex user is configured."
     )
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:

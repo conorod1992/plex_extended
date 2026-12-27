@@ -132,6 +132,10 @@ class FakeServer:
     def systemAccounts(self):
         return list(self.accounts)
 
+    def query(self, key):
+        assert key == "/accounts"
+        return self.systemAccounts()
+
     def switchUser(self, name):
         self.switch_calls.append(str(name))
         return self.switched[str(name)]
@@ -332,12 +336,12 @@ def test_recently_added_watch_state_comes_from_default_user_context() -> None:
 def test_media_details_progress_comes_from_default_user_context() -> None:
     """Detailed metadata must agree with search/query watch state for the same user."""
     owner, conor, _ = _household_servers()
-    conor._items["Alien"] = _item("Alien", media_type="movie", view_count=1)
+    conor._items["101"] = _item("Alien", media_type="movie", view_count=1)
     client = _client(owner, "7")
 
     result = _media_details_for_context(
         client,
-        {"rating_key": "Alien", "include_technical": False},
+        {"rating_key": "101", "include_technical": False},
     )
 
     assert result["result"]["watched"] is True

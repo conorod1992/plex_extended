@@ -139,7 +139,9 @@ def _hub(
         type="movie",
         size=len(items) if size is None else size,
         more=more,
-        items=items,
+        items=lambda: items,
+        _data=items,
+        findItems=lambda data: data,
     )
 
 

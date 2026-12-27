@@ -25,6 +25,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     mixed_items = False
     duplicate_media = False
     radio = False
+    played = False
 
     def log_message(self, *args):
         pass
@@ -55,6 +56,31 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 f'playlistType="video" type="playlist" leafCount="60" radio="{int(self.radio)}" />'
                 '</MediaContainer>'
             )
+        elif url.path in {"/:/scrobble", "/:/unscrobble"}:
+            type(self).played = url.path == "/:/scrobble"
+            payload = '<MediaContainer size="0"/>'
+        elif url.path == "/library/metadata/101/related":
+            payload = (
+                '<MediaContainer size="2">'
+                '<Hub title="Similar" size="1" type="movie" more="1" key="/unbounded">'
+                '<Video type="movie" ratingKey="102" title="Local" '
+                'key="/library/metadata/102" librarySectionID="1"/></Hub>'
+                '<Hub title="Also" size="1" type="movie" more="0">'
+                '<Video type="movie" ratingKey="103" title="Other" '
+                'key="/library/metadata/103" librarySectionID="1"/></Hub></MediaContainer>'
+            )
+        elif url.path == "/library/metadata/7":
+            payload = (
+                '<MediaContainer size="1"><Directory type="show" title="Test show" '
+                'ratingKey="7" key="/library/metadata/7/children" leafCount="1" '
+                'viewedLeafCount="1"/></MediaContainer>'
+            )
+        elif url.path in {"/library/metadata/7/allLeaves", "/library/metadata/71"}:
+            payload = (
+                '<MediaContainer size="1"><Video type="episode" ratingKey="71" '
+                'key="/library/metadata/71" parentIndex="7" index="1" viewCount="1" '
+                'title="Premiere"/></MediaContainer>'
+            )
         elif url.path == "/library/metadata/8":
             payload = (
                 '<MediaContainer size="1"><Directory type="collection" '
@@ -66,7 +92,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             payload = (
                 '<MediaContainer size="1">'
                 f'<Video type="movie" title="Movie {rating_key - 100}" '
-                f'ratingKey="{rating_key}" key="{url.path}" />'
+                f'ratingKey="{rating_key}" viewCount="{int(self.played)}" key="{url.path}" />'
                 '</MediaContainer>'
             )
         elif url.path in {"/playlists/9/items", "/library/metadata/8/children"}:
@@ -180,3 +206,106 @@ def test_real_plexapi_repeated_pages_expose_ignored_offsets():
         requests = [x for x in handler.requests_seen if x[0] == "/playlists/9/items"]
         assert requests[-2][2]["X-Plex-Container-Start"] == "0"
         assert requests[-1][2]["X-Plex-Container-Start"] == "3"
+
+
+@pytest.fixture
+def integration_client(monkeypatch):
+    """Load the real integration helpers without requiring HA in this CI job."""
+    import sys
+    from pathlib import Path
+    from types import ModuleType, SimpleNamespace
+
+    component = Path(__file__).parents[1] / "custom_components" / "plex_extended"
+    package = ModuleType("plex_contract")
+    package.__path__ = [str(component)]
+    monkeypatch.setitem(sys.modules, "plex_contract", package)
+    monkeypatch.setitem(sys.modules, "homeassistant.config_entries", SimpleNamespace(ConfigEntry=object))
+    monkeypatch.setitem(sys.modules, "homeassistant.core", SimpleNamespace(HomeAssistant=object))
+    from plex_contract.client import PlexExtendedClient
+
+    with fixture_server() as (handler, server):
+        client = PlexExtendedClient(None, SimpleNamespace(options={}))
+        client._server = server
+        yield handler, client
+
+
+def test_local_keys_use_metadata_and_verify_both_changes(integration_client):
+    from plex_contract.user_context import _media_details_for_context
+    from plex_contract.watch_state import _set_watch_state
+
+    handler, client = integration_client
+    criteria = {"rating_key": "101", "include_technical": False}
+    assert _media_details_for_context(client, criteria)["result"]["rating_key"] == "101"
+    for watched in (True, False):
+        result = _set_watch_state(client, criteria, watched=watched)
+        assert result["changed"] and result["watched"] is watched
+        assert result["rating_key"] == "101"
+    writes = [(p, q["key"]) for p, q, _ in handler.requests_seen if p.startswith("/:/")]
+    assert writes == [("/:/scrobble", ["101"]), ("/:/unscrobble", ["101"])]
+    assert handler.requests_seen[-1][0] == "/library/metadata/101"
+
+
+def test_related_hubs_keep_original_more_without_following_links(integration_client):
+    from plex_contract.related_media import _related_media
+
+    handler, client = integration_client
+    result = _related_media(client, {"rating_key": "101"})
+    assert [hub["results"][0]["rating_key"] for hub in result["hubs"]] == ["102", "103"]
+    assert [hub["results_truncated"] for hub in result["hubs"]] == [True, False]
+    assert "/unbounded" not in [path for path, _, _ in handler.requests_seen]
+
+
+def test_show_and_collection_by_key(integration_client):
+    from plex_contract.library_lists import _collection_items
+    from plex_contract.viewing_progress import _watch_status
+
+    _, client = integration_client
+    status = _watch_status(client, {"rating_key": "7"})
+    assert status["watched_episodes"] == 1
+    assert status["last_watched_episode"]["season"] == 7
+    collection = _collection_items(client, {"rating_key": "8", "limit": 1})
+    assert collection["results"][0]["rating_key"] == "100"
+    assert collection["results_truncated"]
+
+
+def test_invalid_keys_rejected_before_any_user_or_media_request(integration_client):
+    from plex_contract.client import PlexExtendedError
+    from plex_contract.library_lists import _collection_items
+    from plex_contract.related_media import _related_media
+    from plex_contract.user_context import _media_details_for_context
+    from plex_contract.viewing_progress import _watch_status
+    from plex_contract.watch_state import _set_watch_state
+
+    handler, client = integration_client
+    handler.requests_seen.clear()
+    for key in ("/audit-marker", "-2", "0", "1.5", "+1", " 12", "１２", "", None, True, "9" * 5000):
+        criteria = {"rating_key": key, "user_id": 7}
+        for action in (_media_details_for_context, _related_media, _watch_status, _collection_items):
+            with pytest.raises(PlexExtendedError, match="rating_key"):
+                action(client, criteria)
+        for watched in (True, False):
+            with pytest.raises(PlexExtendedError, match="rating_key"):
+                _set_watch_state(client, criteria, watched=watched)
+    assert handler.requests_seen == []
+
+
+def test_history_and_media_numbering(integration_client):
+    from xml.etree.ElementTree import fromstring
+
+    from plexapi.audio import Track
+    from plexapi.video import MovieHistory, Season
+
+    _, client = integration_client
+    server = client._require_server()
+    deleted = MovieHistory(server, fromstring(
+        '<Video type="movie" viewedAt="1700000000" historyKey="/status/sessions/history/1"/>'
+    ))
+    row = client._serialize_history(deleted)
+    assert row["event"] == "viewed" and row["viewed_at"]
+    assert {"rating_key", "watched", "view_count"}.isdisjoint(row)
+    season = Season(server, fromstring('<Directory type="season" index="7" parentIndex="1"/>'))
+    track = Track(server, fromstring('<Track type="track" parentIndex="2" index="4"/>'))
+    assert client._serialize_item(season)["season"] == 7
+    row = client._serialize_item(track)
+    assert (row["disc"], row["track"]) == (2, 4)
+    assert "season" not in row

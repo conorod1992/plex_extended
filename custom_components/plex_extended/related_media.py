@@ -7,18 +7,10 @@ from typing import Any
 from plexapi.exceptions import NotFound, Unauthorized
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .user_context import resolve_user_context
 
 _SUPPORTED_SOURCE_TYPES = {"movie", "show"}
-
-
-def _positive_rating_key(value: Any) -> str:
-    """Normalize a local numeric Plex rating key."""
-    text = str(value or "").strip()
-    if not text.isdigit() or int(text) <= 0:
-        raise PlexExtendedError("rating_key must be a positive local Plex numeric ID")
-    return text
 
 
 def _resolve_source(
@@ -27,7 +19,7 @@ def _resolve_source(
     criteria: dict[str, Any],
 ) -> Any:
     """Resolve and validate the exact local movie/show used as recommendation seed."""
-    rating_key = _positive_rating_key(criteria.get("rating_key"))
+    rating_key = positive_rating_key(criteria.get("rating_key"))
     try:
         source = server.fetchItem(rating_key)
     except (Unauthorized, RequestException):
@@ -107,6 +99,7 @@ def _related_media(
     criteria: dict[str, Any],
 ) -> dict[str, Any]:
     """Return Plex-native related hubs for one exact local movie/show."""
+    positive_rating_key(criteria.get("rating_key"))
     context = resolve_user_context(
         client,
         criteria.get("user"),
@@ -132,7 +125,9 @@ def _related_media(
     matched_hub_count = 0
     total_returned_items = 0
     for hub in plex_hubs:
-        raw_items = list(getattr(hub, "items", None) or [])
+        # Hub.items() eagerly follows a "more" link and rewrites size/more.
+        # Parse only the embedded XML for partial hubs, just as PlexAPI does.
+        raw_items = list(hub.findItems(hub._data) if hub.more else hub.items())
         results, eligible_count = _local_related_items(
             client,
             source,

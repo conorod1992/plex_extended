@@ -9,7 +9,7 @@ from plexapi.exceptions import Unauthorized
 from plexapi.server import PlexServer
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, _switched_user, positive_rating_key
 from .const import CONF_DEFAULT_USER_ID, DEFAULT_LIMIT
 
 
@@ -88,7 +88,7 @@ def resolve_user_context(
             # household user. Re-check the already-used authenticated account
             # endpoint: if that now fails, let the raw auth/transport error escape
             # to PlexExtendedClient._async_run() so Home Assistant can reauth.
-            client._user_map()
+            base_server.query("/accounts")
             raise PlexExtendedError(
                 f"Plex rejected access for user '{name}'. The configured server account "
                 "must be the server owner to query another user's viewing state."
@@ -103,6 +103,7 @@ def resolve_user_context(
             ) from err
         cache[account_id] = server
 
+    _switched_user.set(account_id)
     return PlexUserContext(server, account_id, name, users)
 
 
@@ -163,6 +164,7 @@ def _media_details_for_context(
     criteria: dict[str, Any],
 ) -> dict[str, Any]:
     """Return one Plex item's metadata in the selected user's context."""
+    positive_rating_key(criteria["rating_key"])
     context = resolve_user_context(
         client,
         criteria.get("user"),

@@ -1032,9 +1032,15 @@ recently_watched:
       description: Optional stable Plex library section ID returned by List libraries.
       selector:
         text:
+    all_users:
+      name: All users
+      description: Request all history visible to the server token, overriding the default. Omit user and user ID when enabled.
+      default: false
+      selector:
+        boolean:
     user:
       name: Plex user
-      description: Optional Plex user name. Overrides the configured default user. If neither is set, history visible to the configured server token is returned.
+      description: Select a user by name or ID when no default is configured.
       selector:
         text:
     user_id:

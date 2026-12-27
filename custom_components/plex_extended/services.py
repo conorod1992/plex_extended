@@ -192,6 +192,7 @@ RECENT_SCHEMA = vol.Schema(
 
 HISTORY_SCHEMA = vol.Schema(
     {
+        vol.Optional("all_users", default=False): cv.boolean,
         **TARGET_SCHEMA,
         **LIBRARY_SCHEMA,
         **USER_SCHEMA,

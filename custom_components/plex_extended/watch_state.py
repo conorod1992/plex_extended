@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .user_context import resolve_user_context
 
 _CASCADE_TYPES = {"show", "season"}
@@ -28,12 +28,12 @@ def _set_watch_state(
     watched: bool,
 ) -> dict[str, Any]:
     """Set one Plex item's watched state in the selected/default user context."""
+    rating_key = positive_rating_key(criteria["rating_key"])
     context = resolve_user_context(
         client,
         criteria.get("user"),
         criteria.get("user_id"),
     )
-    rating_key = str(criteria["rating_key"])
     item = context.server.fetchItem(rating_key)
 
     method_name = "markWatched" if watched else "markUnwatched"
@@ -71,7 +71,7 @@ def _set_watch_state(
         "success": True,
         "changed": changed,
         "operation": "mark_watched" if watched else "mark_unwatched",
-        "rating_key": rating_key,
+        "rating_key": str(rating_key),
         "type": item_type,
         "title": getattr(refreshed, "title", None) or getattr(item, "title", None),
         "previous_watched": previous,

@@ -140,3 +140,17 @@ async def test_native_llm_platform_is_discovered_by_home_assistant(
     assert "plex_extended__library_summary" in names
     assert "plex_extended__related_media" in names
     assert "plex_extended__mark_watched" not in names
+
+    tools = {tool.name: tool for tool in result.tools}
+    history = tools["plex_extended__recently_watched"]
+    assert "all_users" not in history.parameters.schema
+    from homeassistant.helpers.llm import ToolInput
+
+    details = tools["plex_extended__media_details"]
+    with pytest.raises(HomeAssistantError, match="rating_key"):
+        await details.async_call(
+            hass,
+            ToolInput(tool_name=details.name, tool_args={"rating_key": "/audit-marker"}),
+            LLMContext(platform="test", context=None, language="en",
+                       assistant="conversation", device_id=None),
+        )

@@ -96,7 +96,7 @@ async def async_get_config_entry_diagnostics(
             "secure": parsed.scheme.casefold() == "https",
         }
 
-    client = entry.runtime_data
+    client = getattr(entry, "runtime_data", None)
     if not isinstance(client, PlexExtendedClient):
         result["runtime"] = {"loaded": False}
         return result

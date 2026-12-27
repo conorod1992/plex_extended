@@ -378,11 +378,15 @@ def _recently_watched(
 ) -> dict[str, Any]:
     """Return watch history with an exact bounded time window."""
     window = _window(client, criteria)
-    user, user_id = _effective_selectors(
-        client,
-        criteria.get("user"),
-        criteria.get("user_id"),
-    )
+    all_users = criteria.get("all_users") is True
+    user, user_id = criteria.get("user"), criteria.get("user_id")
+    if all_users:
+        if user is not None or user_id is not None:
+            raise PlexExtendedError("all_users cannot be combined with user or user_id")
+    else:
+        user, user_id = _effective_selectors(client, user, user_id)
+        if not user and user_id is None:
+            raise PlexExtendedError("Select a Plex history user or configure a default user")
 
     # Preserve the existing paging implementation exactly when no window is used.
     if window.since is None and window.before is None:
@@ -394,6 +398,7 @@ def _recently_watched(
             bool(criteria.get("include_summary", True)),
             criteria.get("library_id"),
             user_id,
+            all_users=all_users,
         )
         if user is not None or user_id is not None:
             users = client._user_map()
@@ -433,6 +438,8 @@ def _recently_watched(
             break
 
         for item in page:
+            if account_id is not None and getattr(item, "accountID", None) != account_id:
+                continue
             viewed_epoch = _item_epoch(item, "viewedAt")
             if viewed_epoch is None:
                 continue
@@ -455,7 +462,7 @@ def _recently_watched(
         "success": True,
         "count": len(matched),
         "results": [
-            client._serialize_item(
+            client._serialize_history(
                 item,
                 include_summary=include_summary,
                 users=users,

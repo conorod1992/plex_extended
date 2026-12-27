@@ -6,7 +6,7 @@ from typing import Any
 
 from plexapi.exceptions import Unauthorized
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .const import CONF_ACCOUNT_TOKEN, DEFAULT_LIMIT
 from .user_context import resolve_user_context
 
@@ -106,8 +106,8 @@ def _resolve_collection(
         criteria.get("library"), criteria.get("library_id"), server
     )
 
-    if rating_key:
-        item = server.fetchItem(str(rating_key))
+    if rating_key is not None:
+        item = server.fetchItem(positive_rating_key(rating_key))
         if str(getattr(item, "type", "")) != "collection":
             raise PlexExtendedError(
                 f"Plex rating key {rating_key} is not a collection"
@@ -254,6 +254,8 @@ def _limited_contents(container: Any, suffix: str, media_types: set[str], limit:
 
 def _collection_items(client: PlexExtendedClient, criteria: dict[str, Any]) -> dict[str, Any]:
     """Return items in one Plex collection."""
+    if "rating_key" in criteria:
+        positive_rating_key(criteria["rating_key"])
     context = resolve_user_context(
         client, criteria.get("user"), criteria.get("user_id")
     )

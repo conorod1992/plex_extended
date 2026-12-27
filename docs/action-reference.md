@@ -237,11 +237,14 @@ Use either `within_days` or `since`/`before`. `group_tv_by` can be `none`, `show
 
 ### `plex_extended.recently_watched`
 
-Returns Plex viewing history newest-first.
+Returns Plex viewing history newest-first. Choose a default Plex user or supply `user` or `user_id`. To request all history accessible to the server token, pass `all_users: true` alone in place of a user selector. This overrides the default user.
+
+History rows report `event: viewed` and the viewing time when available. They omit current watch state, progress and lifetime play counts. Deleted items can lack a `rating_key`. Use `media_details` for current state when a key is available.
 
 ```yaml
 action: plex_extended.recently_watched
 data:
+  user_id: "1"
   since: "2026-09-01"
   before: "2026-09-08"
   media_types:
