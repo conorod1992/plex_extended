@@ -399,3 +399,12 @@ def test_switch_user_connection_failure_is_not_mislabeled() -> None:
 
     with pytest.raises(ConnectionError, match="offline"):
         resolve_user_context(client)
+
+
+def test_duplicate_household_names_cannot_switch_by_name_even_with_id():
+    owner, _, guest = _household_servers()
+    owner.accounts.append(SimpleNamespace(id=9, name="GUEST"))
+    owner.switched["GUEST"] = guest
+    with pytest.raises(PlexExtendedError, match="ambiguous"):
+        resolve_user_context(_client(owner), user_id="9")
+    assert owner.switch_calls == []

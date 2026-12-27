@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .client import list_row, PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, episode_watch_state, list_row
 from .const import DEFAULT_FACET_LIMIT, LIBRARY_SUMMARY_FACETS, MAX_FACET_LIMIT
 from .library_query import _build_filters, _resolve_query_section
 from .user_context import PlexUserContext, resolve_user_context
@@ -189,20 +189,8 @@ def _watched_state(item: Any) -> str | None:
     """Classify a hydrated item without triggering another PlexAPI reload."""
     data = object.__getattribute__(item, "__dict__")
 
-    viewed_leaf_count = data.get("viewedLeafCount")
-    leaf_count = data.get("leafCount")
-    if viewed_leaf_count is not None and leaf_count is not None:
-        try:
-            viewed = int(viewed_leaf_count)
-            total = int(leaf_count)
-        except (TypeError, ValueError):
-            pass
-        else:
-            if total > 0 and viewed >= total:
-                return "watched"
-            if viewed > 0:
-                return "in_progress"
-            return "unwatched"
+    if data.get("type") in {"show", "season"}:
+        return episode_watch_state(item)
 
     view_count = data.get("viewCount")
     if view_count:

@@ -426,3 +426,23 @@ def test_new_episode_opt_in_and_explicit_type_precedence():
     result = _recently_added(client, {"include_new_episodes": True, "limit": 1})
     assert result["count"] == 1 and result["results_truncated"]
     assert _recently_added(client, {"include_new_episodes": True, "media_types": ["show"]})["count"] == 0
+
+
+@pytest.mark.parametrize("window", [{}, {"since": "2026-01-01"}])
+def test_ignored_history_offset_does_not_hold_client_lock(window):
+    viewed = datetime(2026, 9, 7, tzinfo=ZoneInfo("UTC"))
+    rows = [_history("Repeat", viewed) for _ in range(100)]
+    for index, row in enumerate(rows):
+        row.historyKey = f"/status/sessions/history/{index}"
+    server = FakeServer([])
+    offsets = []
+
+    def fetch(key, container_start, **kwargs):
+        offsets.append(container_start)
+        assert len(offsets) <= 2
+        return rows
+
+    server.fetchItems = fetch
+    with pytest.raises(PlexExtendedError, match="repeated a viewing history page"):
+        _recently_watched(_client(server), dict(window, user_id=1, media_types=["episode"]))
+    assert offsets == [0, 100]

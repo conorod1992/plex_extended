@@ -411,3 +411,63 @@ def test_unwatched_show_request_count_is_independent_of_episode_count(integratio
     result = _watch_status(client, {"rating_key": "7"})
     assert result["unwatched_episodes"] == 100
     assert paths == ["/library/metadata/7", "/library/metadata/7/allLeaves", "/library/metadata/7"]
+
+
+@pytest.mark.parametrize("kind", ["show", "season"])
+def test_verify_every_child_after_cascading_write(integration_client, monkeypatch, kind):
+    from xml.etree.ElementTree import fromstring
+    from plex_contract.client import PlexExtendedError
+    from plex_contract.watch_state import _set_watch_state
+
+    _, client = integration_client
+    counts = ['leafCount="5" viewedLeafCount="2"']
+    writes = []
+
+    def query(key, **kwargs):
+        if key.startswith("/:/"):
+            writes.append(key)
+            return fromstring('<MediaContainer size="0"/>')
+        assert urlsplit(key).path == "/library/metadata/7"
+        return fromstring(
+            f'<MediaContainer size="1"><Directory type="{kind}" title="Series" ratingKey="7" '
+            f'key="/library/metadata/7/children" {counts[0]}/></MediaContainer>'
+        )
+
+    monkeypatch.setattr(client._server, "query", query)
+    criteria = {"rating_key": "7"}
+    # A server ignoring the unwatch request still reports isPlayed=False.
+    with pytest.raises(PlexExtendedError, match="confirm|verifiable"):
+        _set_watch_state(client, criteria, watched=False)
+    assert writes == ["/:/unscrobble"]
+    for raw in ("", 'leafCount="0" viewedLeafCount="0"'):
+        counts[0] = raw
+        row = client._media_details("7", False)["result"]
+        assert "watched" not in row
+        with pytest.raises(PlexExtendedError, match="confirm|verifiable"):
+            _set_watch_state(client, criteria, watched=True)
+    for seen in (0, 5):
+        counts[0] = f'leafCount="5" viewedLeafCount="{seen}"'
+        result = _set_watch_state(client, criteria, watched=bool(seen))
+        assert result["watched"] is bool(seen)
+
+
+def test_switched_session_must_have_distinct_credentials(integration_client, monkeypatch):
+    from types import SimpleNamespace
+    from plex_contract.client import PlexExtendedError
+    from plex_contract.user_context import resolve_user_context
+
+    _, client = integration_client
+    base = client._require_server()
+    monkeypatch.setattr(base, "systemAccounts", lambda: [SimpleNamespace(id=7, name="Guest")])
+    switched = PlexServer(base._baseurl, "fixture-token")
+    monkeypatch.setattr(base, "switchUser", lambda name: switched)
+    for token in ("fixture-token", None):
+        switched._token = token
+        with pytest.raises(PlexExtendedError, match="distinct household session"):
+            resolve_user_context(client, user_id="7")
+        assert not client._plex_extended_user_servers
+    switched._token = "household-token"
+    switched.machineIdentifier = "different"
+    with pytest.raises(PlexExtendedError, match="distinct household session"):
+        resolve_user_context(client, user_id="7")
+    assert not client._plex_extended_user_servers

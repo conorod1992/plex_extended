@@ -394,3 +394,21 @@ async def test_reconfigure_discovery_only_connects_original_machine(
     assert entry.data[CONF_CLIENT_ID] == "client"
     assert entry.data[CONF_SERVER_TOKEN] == "fresh"
     assert entry.unique_id == "machine-a"
+
+
+async def test_owner_can_be_selected_as_default_for_history(hass, entry_factory, mock_connect):
+    entry = entry_factory()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    with (
+        patch.object(entry.runtime_data, "async_list_users", new=AsyncMock(
+            return_value={"users": [{"id": 1, "name": "Owner"}]}
+        )),
+        patch("custom_components.plex_extended.config_flow.async_validate_user_context",
+              new_callable=AsyncMock),
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        finished = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={CONF_DEFAULT_USER_ID: "1"}
+        )
+    assert finished["type"] is FlowResultType.CREATE_ENTRY
+    assert finished["data"][CONF_DEFAULT_USER_ID] == "1"

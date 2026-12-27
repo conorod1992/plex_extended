@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .client import list_row, PlexExtendedClient, PlexExtendedError
-from .const import DEFAULT_LIMIT, HISTORY_PAGE_SIZE, MAX_LIMIT, RECENT_TV_GROUPINGS
+from .const import DEFAULT_LIMIT, MAX_LIMIT, RECENT_TV_GROUPINGS
 from .user_context import _effective_selectors, resolve_user_context
 
 _RECENT_GROUP_SCAN_MULTIPLIER = 20
@@ -436,40 +436,21 @@ def _recently_watched(
     )
 
     matched: list[Any] = []
-    offset = 0
-    lower_boundary_reached = False
-    while len(matched) <= max_results and not lower_boundary_reached:
-        page = list(
-            server.fetchItems(
-                history_key,
-                container_start=offset,
-                container_size=HISTORY_PAGE_SIZE,
-                maxresults=HISTORY_PAGE_SIZE,
-            )
-        )
-        if not page:
+    for item in client._history_rows(server, history_key):
+        viewed_epoch = _item_epoch(item, "viewedAt")
+        if viewed_epoch is None:
+            continue
+        if before_epoch is not None and viewed_epoch >= before_epoch:
+            continue
+        if since_epoch is not None and viewed_epoch < since_epoch:
             break
-
-        for item in page:
-            if account_id is not None and getattr(item, "accountID", None) != account_id:
-                continue
-            viewed_epoch = _item_epoch(item, "viewedAt")
-            if viewed_epoch is None:
-                continue
-            if before_epoch is not None and viewed_epoch >= before_epoch:
-                continue
-            if since_epoch is not None and viewed_epoch < since_epoch:
-                lower_boundary_reached = True
-                break
-            if media_types and getattr(item, "type", None) not in media_types:
-                continue
-            matched.append(item)
-            if len(matched) > max_results:
-                break
-
-        if len(page) < HISTORY_PAGE_SIZE:
+        if account_id is not None and getattr(item, "accountID", None) != account_id:
+            continue
+        if media_types and getattr(item, "type", None) not in media_types:
+            continue
+        matched.append(item)
+        if len(matched) > max_results:
             break
-        offset += HISTORY_PAGE_SIZE
 
     result: dict[str, Any] = {
         "success": True,

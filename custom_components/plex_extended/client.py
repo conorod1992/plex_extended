@@ -61,6 +61,20 @@ def list_row(item: _T) -> _T:
     return item
 
 
+def episode_watch_state(item: Any) -> str | None:
+    """Distinguish partial, complete and unknown show/season states without I/O."""
+    fields = vars(item)
+    total = fields.get("leafCount")
+    viewed = fields.get("viewedLeafCount")
+    if not isinstance(total, int) or not isinstance(viewed, int):
+        return None
+    if total <= 0 or not 0 <= viewed <= total:
+        return None
+    if viewed == total:
+        return "watched"
+    return "in_progress" if viewed else "unwatched"
+
+
 def _iso(value: Any) -> str | None:
     """Convert a Plex date/datetime to an ISO string."""
     if value is None:
@@ -349,17 +363,20 @@ class PlexExtendedClient:
         if duration and view_offset is not None:
             progress = round((float(view_offset) / float(duration)) * 100, 1)
 
-        view_count = getattr(item, "viewCount", None)
-        watched = None if view_count is None else bool(view_count)
-        try:
-            if hasattr(item, "isPlayed"):
-                watched = bool(item.isPlayed)
-        except Exception:
-            pass
+        kind = getattr(item, "type", None)
+        if kind in {"show", "season"}:
+            # PlexAPI compares both counts directly, so two absent counts
+            # otherwise make a sparse search result look fully watched.
+            state = episode_watch_state(item)
+            watched = None if state is None else state == "watched"
+            view_count = None
+        else:
+            view_count = getattr(item, "viewCount", None)
+            played = getattr(item, "isPlayed", view_count)
+            watched = None if played is None else bool(played)
 
         account_id = getattr(item, "accountID", None)
         rating_key = getattr(item, "ratingKey", None)
-        kind = getattr(item, "type", None)
         data: dict[str, Any] = {
             "rating_key": str(rating_key) if rating_key is not None else None,
             "type": getattr(item, "type", None),
@@ -586,6 +603,8 @@ class PlexExtendedClient:
         user_id: str | int | None,
     ) -> int | None:
         """Resolve a Plex account by exact ID or unambiguous case-insensitive name."""
+        if user is not None and not user.strip():
+            raise PlexExtendedError("Plex user cannot be blank. Omit it to use the default.")
         if user_id is not None:
             try:
                 account_id = int(user_id)
@@ -628,6 +647,38 @@ class PlexExtendedClient:
             args.append(("librarySectionID", str(section_id)))
         return f"/status/sessions/history/all?{urlencode(args)}"
 
+    @staticmethod
+    def _history_rows(server: PlexServer, key: str) -> Iterable[Any]:
+        """Stop an ignored page offset from blocking the shared executor lock."""
+        previous = None
+        offset = 0
+        while True:
+            page = list(
+                server.fetchItems(
+                    key,
+                    container_start=offset,
+                    container_size=HISTORY_PAGE_SIZE,
+                    maxresults=HISTORY_PAGE_SIZE,
+                )
+            )
+            if not page:
+                return
+            # Repeated plays can share a media key. Compare history events.
+            signature = tuple(
+                getattr(row, "historyKey", None) or (
+                    getattr(row, "accountID", None), getattr(row, "viewedAt", None),
+                    getattr(row, "ratingKey", None),
+                )
+                for row in page
+            )
+            if signature == previous:
+                raise PlexExtendedError("Plex repeated a viewing history page")
+            previous = signature
+            yield from page
+            if len(page) < HISTORY_PAGE_SIZE:
+                return
+            offset += len(page)
+
     def _serialize_history(self, item: Any, **kwargs: Any) -> dict[str, Any]:
         """A play event does not establish current state or lifetime play count."""
         data = self._serialize_item(item, **kwargs)
@@ -663,32 +714,14 @@ class PlexExtendedClient:
             section.key if section else None,
         )
         matched: list[Any] = []
-        offset = 0
-
-        while len(matched) <= max_results:
-            page = list(
-                server.fetchItems(
-                    history_key,
-                    container_start=offset,
-                    container_size=HISTORY_PAGE_SIZE,
-                    maxresults=HISTORY_PAGE_SIZE,
-                )
-            )
-            if not page:
+        for item in self._history_rows(server, history_key):
+            if account_id is not None and getattr(item, "accountID", None) != account_id:
+                continue
+            if types and getattr(item, "type", None) not in types:
+                continue
+            matched.append(item)
+            if len(matched) > max_results:
                 break
-
-            for item in page:
-                if account_id is not None and getattr(item, "accountID", None) != account_id:
-                    continue
-                if types and getattr(item, "type", None) not in types:
-                    continue
-                matched.append(item)
-                if len(matched) > max_results:
-                    break
-
-            if len(page) < HISTORY_PAGE_SIZE:
-                break
-            offset += HISTORY_PAGE_SIZE
 
         return {
             "success": True,

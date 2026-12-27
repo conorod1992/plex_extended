@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
+from .client import (
+    PlexExtendedClient,
+    PlexExtendedError,
+    episode_watch_state,
+    positive_rating_key,
+)
 from .user_context import resolve_user_context
 
 _CASCADE_TYPES = {"show", "season"}
@@ -12,6 +17,11 @@ _CASCADE_TYPES = {"show", "season"}
 
 def _played_state(item: Any) -> bool | None:
     """Return a Plex item's played state when the object exposes it."""
+    if getattr(item, "type", None) in _CASCADE_TYPES:
+        state = episode_watch_state(item)
+        if state is None or state == "in_progress":
+            return None
+        return state == "watched"
     for attribute in ("isWatched", "isPlayed"):
         try:
             if hasattr(item, attribute):
@@ -55,6 +65,8 @@ def _set_watch_state(
     # Do not repeat a scrobble for a leaf already in the requested state.
     # Verify actual writes against a fresh server object.
     refreshed = context.server.fetchItem(rating_key) if changed else item
+    if getattr(refreshed, "type", None) != item_type:
+        raise PlexExtendedError("Plex returned a different media type after the update")
     current = _played_state(refreshed)
     if current is None:
         raise PlexExtendedError(

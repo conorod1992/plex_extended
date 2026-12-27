@@ -73,6 +73,13 @@ def resolve_user_context(
     if account_id == 1:
         return PlexUserContext(base_server, account_id, name, users)
 
+    # Local PMS IDs identify history rows, but switchUser resolves by name.
+    # An ID alone cannot disambiguate duplicate household names at that step.
+    if sum(value.casefold() == name.casefold() for value in users.values()) != 1:
+        raise PlexExtendedError(
+            f"Plex cannot switch to ambiguous household name '{name}'. Use unique names."
+        )
+
     cache = getattr(client, "_plex_extended_user_servers", None)
     if cache is None:
         cache = {}
@@ -101,6 +108,14 @@ def resolve_user_context(
             raise PlexExtendedError(
                 f"Unable to switch Plex context to user '{name}': {err}"
             ) from err
+        # A missing switch token can leave PlexAPI connected anonymously on
+        # trusted networks. Never cache or use that as a household session.
+        if isinstance(server, PlexServer) and (
+            not server._token
+            or server._token == base_server._token
+            or server.machineIdentifier != base_server.machineIdentifier
+        ):
+            raise PlexExtendedError("Plex did not establish a distinct household session")
         cache[account_id] = server
 
     _switched_user.set(account_id)

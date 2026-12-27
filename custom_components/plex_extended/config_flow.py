@@ -410,14 +410,13 @@ class PlexExtendedOptionsFlow(OptionsFlow):
         except PlexExtendedError:
             return self.async_abort(reason="cannot_load_users")
 
-        # The current authenticated Plex account is always available as the
-        # empty/default choice. PMS local account ID 1 is the server owner and
-        # would otherwise duplicate that choice for the normal owner-auth setup.
-        choices: dict[str, str] = {"": "Configured Plex account"}
+        # An unset user cannot scope history. Keep the explicit owner ID even
+        # when both choices use the same credentials for other actions.
+        choices: dict[str, str] = {"": "No default user (select a user for history)"}
         for user in users_result.get("users", []):
             user_id = str(user.get("id", ""))
             name = str(user.get("name", ""))
-            if user_id and user_id != "1" and name:
+            if user_id and name:
                 choices[user_id] = f"{name} (ID {user_id})"
 
         errors: dict[str, str] = {}

@@ -11,6 +11,8 @@
 
 ### Queries and Assist
 
+- A show or season change is confirmed only when Plex reports a positive episode count and every episode matches the requested state. Missing counts leave watch status unknown.
+- Server owners can select their account as the history default. Omit unused user selectors. Blank names and ambiguous household switches are rejected.
 - Restored key-based media details, related media, watch status, collection browsing and both watch-state writes. Related hubs retain their original pagination information.
 - Reduced metadata requests for partial rows and episode progress. Sparse rating, runtime and technical filters now scan 100 library rows per page.
 - Added optional `started_only` to TV catch-up and `include_new_episodes` to recent additions. Existing defaults are preserved.

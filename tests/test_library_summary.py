@@ -424,3 +424,14 @@ def test_hydration_deduplicates_rating_keys_without_dropping_result_rows() -> No
     hydrated = summary_module._hydrate_items(server, rows)
     assert server.fetch_batches == [[42]]
     assert hydrated == [full, full]
+
+
+def test_show_facets_require_consistent_episode_counts():
+    for kind in ("show", "season"):
+        row = SimpleNamespace(type=kind, viewCount=0)
+        assert summary_module._watched_state(row) is None
+        row.leafCount = 4
+        for viewed, expected in ((None, None), (0, "unwatched"), (2, "in_progress"),
+                                 (4, "watched"), (5, None)):
+            row.viewedLeafCount = viewed
+            assert summary_module._watched_state(row) == expected

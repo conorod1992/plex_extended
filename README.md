@@ -237,7 +237,7 @@ and choose a **Default Plex user**.
 
 If you leave the default unset, most actions use the Plex server/account context created during setup.
 
-**History privacy change.** For `recently_watched`, configure a default Plex user or pass `user` or `user_id`. Automations that intentionally read all history visible to the server token must now set `all_users: true` without a user selector. This overrides the configured default for that call. Native Assist tools cannot request this option.
+**History privacy change.** For `recently_watched`, configure a default Plex user or pass `user` or `user_id`. Server owners can select their named account (ID 1) as the default. Automations that intentionally read all history visible to the server token must now set `all_users: true` without a user selector. This overrides the configured default for that call. Native Assist tools cannot request this option.
 
 User-aware capabilities include search metadata, structured watched-state filtering, TV progress, recent history, Continue Watching, On Deck, collections/playlists, media details and watched/unwatched writes.
 

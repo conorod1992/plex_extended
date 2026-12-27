@@ -483,7 +483,7 @@ Tests the configured Plex server connection and returns basic server identity in
 
 Viewing state is user-specific. Actions that depend on watched/progress/history state use the configured **Default Plex user** unless a call provides `user` or `user_id`.
 
-`user_id` is the stable Plex account ID returned by `list_users`. If both name and ID are supplied, they must identify the same user.
+`user_id` is the stable Plex account ID returned by `list_users`. If both name and ID are supplied, they must identify the same user. Omit unused selectors. Blank names are rejected. Household switching requires unique names because Plex resolves the switch by name, even when the action selected a local account ID. History can still filter directly by ID.
 
 Plex user switching requires the Plex account/token used to configure Plex Extended to be the server owner/admin. A non-owner connection to a shared server can use its normal server context but cannot switch into another household user's context.
 
