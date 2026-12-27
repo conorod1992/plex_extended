@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from functools import partial
+from time import monotonic
 from typing import Any, TypeVar
 from urllib.parse import urlencode
 
+from plexapi.base import PlexPartialObject
 from plexapi.exceptions import BadRequest, NotFound, Unauthorized
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
@@ -28,6 +31,7 @@ from .const import (
 )
 
 _T = TypeVar("_T")
+_switched_user: ContextVar[int | None] = ContextVar("plex_extended_user", default=None)
 
 
 class PlexExtendedError(Exception):
@@ -40,6 +44,35 @@ class PlexExtendedAuthenticationError(PlexExtendedError):
 
 class PlexExtendedConnectionError(PlexExtendedError):
     """Raised when Plex cannot be reached."""
+
+
+def positive_rating_key(value: Any) -> int:
+    """Only integer keys select local metadata in PlexAPI. Strings are URLs."""
+    text = str(value)
+    if text.isascii() and text.isdecimal() and len(text) <= 19 and int(text) > 0:
+        return int(text)
+    raise PlexExtendedError("rating_key must be a positive local Plex numeric ID")
+
+
+def list_row(item: _T) -> _T:
+    """Keep transient Plex list rows partial. Detail requests are explicit."""
+    if isinstance(item, PlexPartialObject):
+        item._autoReload = False
+    return item
+
+
+def episode_watch_state(item: Any) -> str | None:
+    """Distinguish partial, complete and unknown show/season states without I/O."""
+    fields = vars(item)
+    total = fields.get("leafCount")
+    viewed = fields.get("viewedLeafCount")
+    if not isinstance(total, int) or not isinstance(viewed, int):
+        return None
+    if total <= 0 or not 0 <= viewed <= total:
+        return None
+    if viewed == total:
+        return "watched"
+    return "in_progress" if viewed else "unwatched"
 
 
 def _iso(value: Any) -> str | None:
@@ -73,6 +106,7 @@ class PlexExtendedClient:
         self.entry = entry
         self._server: PlexServer | None = None
         self._lock = asyncio.Lock()
+        self._plex_extended_user_servers: dict[int, PlexServer] = {}
 
     @property
     def server_name(self) -> str:
@@ -115,7 +149,27 @@ class PlexExtendedClient:
         """Release the connected Plex server object."""
         async with self._lock:
             self._server = None
+            self._plex_extended_user_servers.clear()
             self.__dict__.pop("_plex_extended_account", None)
+
+    def _run_operation(self, operation: Callable[[], _T]) -> _T:
+        """Scope switched credentials to this executor operation, including lazy loads."""
+        token = _switched_user.set(None)
+        try:
+            return operation()
+        except Unauthorized as err:
+            account_id = _switched_user.get()
+            if account_id is None:
+                raise
+            self._plex_extended_user_servers.pop(account_id, None)
+            # systemAccounts() is cached. Only a fresh failure warrants reauth.
+            self._require_server().query("/accounts")
+            raise PlexExtendedError(
+                f"Plex rejected the session for user {account_id}. "
+                "The next request will obtain a new session."
+            ) from err
+        finally:
+            _switched_user.reset(token)
 
     async def _async_run(
         self,
@@ -127,7 +181,7 @@ class PlexExtendedClient:
         try:
             async with self._lock:
                 return await self.hass.async_add_executor_job(
-                    partial(func, *args, **kwargs)
+                    self._run_operation, partial(func, *args, **kwargs)
                 )
         except Unauthorized as err:
             self.entry.async_start_reauth(self.hass)
@@ -163,6 +217,17 @@ class PlexExtendedClient:
             raise PlexExtendedConnectionError("Plex client is not connected")
         return self._server
 
+    @staticmethod
+    def _sections(server: PlexServer, *, refresh: bool = False) -> list[Any]:
+        """Expire PlexAPI's cached section index per server and household user."""
+        library = server.library
+        now = monotonic()
+        if refresh or now >= getattr(library, "_plex_extended_expiry", 0):
+            # PlexAPI exposes no public refresh of just the section directory.
+            vars(library).pop("_loadSections", None)
+            library._plex_extended_expiry = now + 300
+        return library.sections()
+
     def _section(
         self,
         library: str | None = None,
@@ -174,7 +239,7 @@ class PlexExtendedClient:
             return None
 
         target_server = server or self._require_server()
-        sections = target_server.library.sections()
+        sections = self._sections(target_server)
 
         if library_id is not None:
             wanted_id = str(library_id)
@@ -291,23 +356,29 @@ class PlexExtendedClient:
         users: dict[int, str] | None = None,
     ) -> dict[str, Any]:
         """Convert a Plex media/history object to compact JSON-safe data."""
+        list_row(item)
         duration = getattr(item, "duration", None)
         view_offset = getattr(item, "viewOffset", None)
         progress = None
         if duration and view_offset is not None:
             progress = round((float(view_offset) / float(duration)) * 100, 1)
 
-        view_count = getattr(item, "viewCount", None)
-        watched = None if view_count is None else bool(view_count)
-        try:
-            if hasattr(item, "isPlayed"):
-                watched = bool(item.isPlayed)
-        except Exception:
-            pass
+        kind = getattr(item, "type", None)
+        if kind in {"show", "season"}:
+            # PlexAPI compares both counts directly, so two absent counts
+            # otherwise make a sparse search result look fully watched.
+            state = episode_watch_state(item)
+            watched = None if state is None else state == "watched"
+            view_count = None
+        else:
+            view_count = getattr(item, "viewCount", None)
+            played = getattr(item, "isPlayed", view_count)
+            watched = None if played is None else bool(played)
 
         account_id = getattr(item, "accountID", None)
+        rating_key = getattr(item, "ratingKey", None)
         data: dict[str, Any] = {
-            "rating_key": str(getattr(item, "ratingKey", "")) or None,
+            "rating_key": str(rating_key) if rating_key is not None else None,
             "type": getattr(item, "type", None),
             "title": getattr(item, "title", None),
             "year": getattr(item, "year", None),
@@ -315,12 +386,13 @@ class PlexExtendedClient:
             "library_id": getattr(item, "librarySectionID", None),
             "parent_title": getattr(item, "parentTitle", None),
             "grandparent_title": getattr(item, "grandparentTitle", None),
-            "season": getattr(item, "parentIndex", None),
-            "episode": (
-                getattr(item, "index", None)
-                if getattr(item, "type", None) == "episode"
-                else None
+            "season": (
+                getattr(item, "index", None) if kind == "season"
+                else getattr(item, "parentIndex", None) if kind == "episode" else None
             ),
+            "episode": getattr(item, "index", None) if kind == "episode" else None,
+            "disc": getattr(item, "parentIndex", None) if kind == "track" else None,
+            "track": getattr(item, "index", None) if kind == "track" else None,
             "duration_ms": duration,
             "view_offset_ms": view_offset,
             "progress_percent": progress,
@@ -344,6 +416,17 @@ class PlexExtendedClient:
                 else None
             ),
         }
+        data.update({
+            "user_rating": getattr(item, "userRating", None),
+            "release_date": _iso(getattr(item, "originallyAvailableAt", None)),
+        })
+        if kind in {"show", "season"}:
+            data["episode_count"] = getattr(item, "leafCount", None)
+            data["watched_episode_count"] = getattr(item, "viewedLeafCount", None)
+        for guid in getattr(item, "guids", None) or []:
+            provider, _, identifier = str(getattr(guid, "id", "")).partition("://")
+            if provider in {"imdb", "tmdb"} and identifier:
+                data[f"{provider}_id"] = identifier
         if include_summary:
             data["summary"] = getattr(item, "summary", None)
         if include_technical or include_streams:
@@ -381,13 +464,14 @@ class PlexExtendedClient:
         matches = target_server.search(
             query,
             mediatype=mediatype,
-            limit=max_results,
+            limit=max_results + 1,
             sectionId=section_id,
         )
 
         results: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for match in matches:
+            list_row(match)
             match_type = str(getattr(match, "type", ""))
             if match_type not in requested_types:
                 continue
@@ -403,6 +487,8 @@ class PlexExtendedClient:
             if identity in seen:
                 continue
             seen.add(identity)
+            if len(results) == max_results:
+                break
 
             if include_technical:
                 try:
@@ -421,12 +507,11 @@ class PlexExtendedClient:
                     include_technical=include_technical,
                 )
             )
-            if len(results) >= max_results:
-                break
 
         return {
             "success": True,
             "query": query,
+            "results_truncated": len(seen) > max_results,
             "count": len(results),
             "results": results,
         }
@@ -473,9 +558,12 @@ class PlexExtendedClient:
             items = target_server.library.recentlyAdded()
         if types:
             items = [item for item in items if getattr(item, "type", None) in types]
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -515,6 +603,8 @@ class PlexExtendedClient:
         user_id: str | int | None,
     ) -> int | None:
         """Resolve a Plex account by exact ID or unambiguous case-insensitive name."""
+        if user is not None and not user.strip():
+            raise PlexExtendedError("Plex user cannot be blank. Omit it to use the default.")
         if user_id is not None:
             try:
                 account_id = int(user_id)
@@ -557,6 +647,46 @@ class PlexExtendedClient:
             args.append(("librarySectionID", str(section_id)))
         return f"/status/sessions/history/all?{urlencode(args)}"
 
+    @staticmethod
+    def _history_rows(server: PlexServer, key: str) -> Iterable[Any]:
+        """Stop an ignored page offset from blocking the shared executor lock."""
+        previous = None
+        offset = 0
+        while True:
+            page = list(
+                server.fetchItems(
+                    key,
+                    container_start=offset,
+                    container_size=HISTORY_PAGE_SIZE,
+                    maxresults=HISTORY_PAGE_SIZE,
+                )
+            )
+            if not page:
+                return
+            # Repeated plays can share a media key. Compare history events.
+            signature = tuple(
+                getattr(row, "historyKey", None) or (
+                    getattr(row, "accountID", None), getattr(row, "viewedAt", None),
+                    getattr(row, "ratingKey", None),
+                )
+                for row in page
+            )
+            if signature == previous:
+                raise PlexExtendedError("Plex repeated a viewing history page")
+            previous = signature
+            yield from page
+            if len(page) < HISTORY_PAGE_SIZE:
+                return
+            offset += len(page)
+
+    def _serialize_history(self, item: Any, **kwargs: Any) -> dict[str, Any]:
+        """A play event does not establish current state or lifetime play count."""
+        data = self._serialize_item(item, **kwargs)
+        for field in ("watched", "view_count", "progress_percent", "view_offset_ms"):
+            data.pop(field, None)
+        data["event"] = "viewed"
+        return data
+
     def _recently_watched(
         self,
         limit: int,
@@ -566,6 +696,8 @@ class PlexExtendedClient:
         include_summary: bool,
         library_id: str | int | None = None,
         user_id: str | int | None = None,
+        *,
+        all_users: bool = False,
     ) -> dict[str, Any]:
         """Return Plex watch history, paging until requested filtered results are filled."""
         server = self._require_server()
@@ -573,6 +705,8 @@ class PlexExtendedClient:
         section = self._section(library, library_id)
         users = self._user_map()
         account_id = self._resolve_user_id(users, user, user_id)
+        if account_id is None and not all_users:
+            raise PlexExtendedError("Select a Plex history user or configure a default user")
         types = set(media_types or [])
 
         history_key = self._history_key(
@@ -580,41 +714,26 @@ class PlexExtendedClient:
             section.key if section else None,
         )
         matched: list[Any] = []
-        offset = 0
-
-        while len(matched) < max_results:
-            page = list(
-                server.fetchItems(
-                    history_key,
-                    container_start=offset,
-                    container_size=HISTORY_PAGE_SIZE,
-                    maxresults=HISTORY_PAGE_SIZE,
-                )
-            )
-            if not page:
+        for item in self._history_rows(server, history_key):
+            if account_id is not None and getattr(item, "accountID", None) != account_id:
+                continue
+            if types and getattr(item, "type", None) not in types:
+                continue
+            matched.append(item)
+            if len(matched) > max_results:
                 break
-
-            for item in page:
-                if types and getattr(item, "type", None) not in types:
-                    continue
-                matched.append(item)
-                if len(matched) >= max_results:
-                    break
-
-            if len(page) < HISTORY_PAGE_SIZE:
-                break
-            offset += HISTORY_PAGE_SIZE
 
         return {
             "success": True,
-            "count": len(matched),
+            "results_truncated": len(matched) > max_results,
+            "count": min(len(matched), max_results),
             "results": [
-                self._serialize_item(
+                self._serialize_history(
                     item,
                     include_summary=include_summary,
                     users=users,
                 )
-                for item in matched
+                for item in matched[:max_results]
             ],
         }
 
@@ -657,9 +776,12 @@ class PlexExtendedClient:
             if section
             else target_server.continueWatching()
         )
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -696,9 +818,12 @@ class PlexExtendedClient:
         max_results = self._normalize_limit(limit)
         section = self._section(library, library_id, target_server)
         items = section.onDeck() if section else target_server.library.onDeck()
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -731,16 +856,17 @@ class PlexExtendedClient:
     ) -> dict[str, Any]:
         """Return details for a Plex rating key."""
         target_server = server or self._require_server()
-        item = target_server.fetchItem(rating_key)
-        return {
-            "success": True,
-            "result": self._serialize_item(
-                item,
-                include_summary=True,
-                include_technical=include_technical,
-                include_streams=include_streams,
-            ),
-        }
+        item = target_server.fetchItem(positive_rating_key(rating_key))
+        result = self._serialize_item(
+            item,
+            include_summary=True,
+            include_technical=include_technical,
+            include_streams=include_streams,
+        )
+        actors = _tag_names(getattr(item, "roles", None))
+        if actors:
+            result["actors"] = actors
+        return {"success": True, "result": result}
 
     async def async_media_details(
         self, rating_key: str, include_technical: bool = True,
@@ -757,7 +883,7 @@ class PlexExtendedClient:
 
     def _list_libraries(self) -> dict[str, Any]:
         """Return available Plex libraries."""
-        sections = self._require_server().library.sections()
+        sections = self._sections(self._require_server(), refresh=True)
         return {
             "success": True,
             "count": len(sections),

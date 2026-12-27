@@ -140,3 +140,54 @@ async def test_native_llm_platform_is_discovered_by_home_assistant(
     assert "plex_extended__library_summary" in names
     assert "plex_extended__related_media" in names
     assert "plex_extended__mark_watched" not in names
+
+    tools = {tool.name: tool for tool in result.tools}
+    history = tools["plex_extended__recently_watched"]
+    assert "all_users" not in history.parameters.schema
+    from homeassistant.helpers.llm import ToolInput
+
+    details = tools["plex_extended__media_details"]
+    with pytest.raises(HomeAssistantError, match="rating_key"):
+        await details.async_call(
+            hass,
+            ToolInput(tool_name=details.name, tool_args={"rating_key": "/audit-marker"}),
+            LLMContext(platform="test", context=None, language="en",
+                       assistant="conversation", device_id=None),
+        )
+
+
+async def test_assist_descriptions_and_compact_responses(hass, entry_factory, mock_connect):
+    from homeassistant.helpers.llm import ToolInput, selector_serializer
+    try:
+        from probatio import to_openapi as convert
+    except ImportError:  # Home Assistant 2026.8
+        from voluptuous_openapi import convert
+    from custom_components.plex_extended import llm
+
+    entry = entry_factory()
+    await _setup_entry(hass, entry)
+    ctx = LLMContext(platform="test", context=None, language="en",
+                     assistant="conversation", device_id=None)
+    provider = llm.async_get_tools(hass, ctx, LLM_API_ASSIST)
+    tools = {tool.name.split("__")[-1]: tool for tool in provider.tools}
+    for tool in tools.values():
+        schema = convert(tool.parameters, custom_serializer=selector_serializer)
+        assert all(field.get("description") for field in schema.get("properties", {}).values())
+    recent = convert(tools["recently_added"].parameters, custom_serializer=selector_serializer)
+    assert "ISO" in recent["properties"]["since"]["description"]
+    row = {"rating_key": "123", "title": "Movie", "guid": "plex://movie/123",
+           "thumb": "/art", "actors": [str(i) for i in range(10)]}
+    payload = {"results": [row], "results_truncated": True}
+    query = tools["query_library"]
+    with patch("custom_components.plex_extended.llm_tools.async_query_library",
+               new=AsyncMock(return_value=payload)):
+        response = await query.async_call(
+            hass, ToolInput(tool_name=query.name, tool_args={"media_type": "movie"}), ctx
+        )
+    compact = response["results"][0]
+    assert compact["actors"] == row["actors"][:5] and compact["actors_truncated"]
+    assert compact["rating_key"] == "123" and response["results_truncated"]
+    assert "guid" not in compact and "thumb" not in compact
+    assert len(row["actors"]) == 10 and "thumb" in row
+    for name in ("media_details", "discover_search", "watchlist"):
+        assert await tools[name]._call(AsyncMock(return_value=payload)()) == payload

@@ -185,6 +185,7 @@ RECENT_SCHEMA = vol.Schema(
         **WINDOW_SCHEMA,
         vol.Optional("limit", default=DEFAULT_LIMIT): LIMIT_SCHEMA,
         vol.Optional("media_types"): MEDIA_TYPES_SCHEMA,
+        vol.Optional("include_new_episodes", default=False): cv.boolean,
         vol.Optional("group_tv_by", default="none"): vol.In(RECENT_TV_GROUPINGS),
         vol.Optional("include_summary", default=True): cv.boolean,
     }
@@ -192,6 +193,7 @@ RECENT_SCHEMA = vol.Schema(
 
 HISTORY_SCHEMA = vol.Schema(
     {
+        vol.Optional("all_users", default=False): cv.boolean,
         **TARGET_SCHEMA,
         **LIBRARY_SCHEMA,
         **USER_SCHEMA,

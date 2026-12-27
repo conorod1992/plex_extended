@@ -8,8 +8,8 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .client import PlexExtendedClient, PlexExtendedError
-from .const import DEFAULT_LIMIT, HISTORY_PAGE_SIZE, MAX_LIMIT, RECENT_TV_GROUPINGS
+from .client import list_row, PlexExtendedClient, PlexExtendedError
+from .const import DEFAULT_LIMIT, MAX_LIMIT, RECENT_TV_GROUPINGS
 from .user_context import _effective_selectors, resolve_user_context
 
 _RECENT_GROUP_SCAN_MULTIPLIER = 20
@@ -289,27 +289,35 @@ def _recently_added(
         criteria.get("library_id"),
         context.server,
     )
-    sections = [selected_section] if selected_section else context.server.library.sections()
+    sections = [selected_section] if selected_section else client._sections(context.server)
     fetch_limit = _recent_fetch_limit(max_results, grouping)
+    scan_truncated = False
+    include_episodes = bool(criteria.get("include_new_episodes", False))
     filters = _added_filters(window)
 
     items: list[Any] = []
     seen: set[tuple[str, str]] = set()
     for section in sections:
-        for media_type in _section_types(section, media_types, grouping):
+        types = _section_types(section, media_types, grouping)
+        if include_episodes and not media_types and types == ["show"]:
+            types.append("episode")
+        for media_type in types:
             if filters:
                 found = section.search(
                     sort="addedAt:desc",
-                    maxresults=fetch_limit,
+                    maxresults=fetch_limit + 1,
                     libtype=media_type,
                     filters=filters,
                 )
             else:
                 found = section.recentlyAdded(
-                    maxresults=fetch_limit,
+                    maxresults=fetch_limit + 1,
                     libtype=media_type,
                 )
-            for item in found:
+            found = list(found)
+            scan_truncated |= len(found) > fetch_limit
+            for item in found[:fetch_limit]:
+                list_row(item)
                 rating_key = getattr(item, "ratingKey", None)
                 item_type = str(getattr(item, "type", ""))
                 identity = (item_type, str(rating_key))
@@ -339,6 +347,11 @@ def _recently_added(
         "success": True,
         "count": len(result_items),
         "media_item_count": underlying_count,
+        "results_truncated": (
+            len(items) > max_results or scan_truncated
+            if grouping == "none" else len(grouped) > max_results
+        ),
+        "candidate_scan_truncated": scan_truncated,
         "group_tv_by": grouping,
         "results": result_items,
     }
@@ -378,11 +391,15 @@ def _recently_watched(
 ) -> dict[str, Any]:
     """Return watch history with an exact bounded time window."""
     window = _window(client, criteria)
-    user, user_id = _effective_selectors(
-        client,
-        criteria.get("user"),
-        criteria.get("user_id"),
-    )
+    all_users = criteria.get("all_users") is True
+    user, user_id = criteria.get("user"), criteria.get("user_id")
+    if all_users:
+        if user is not None or user_id is not None:
+            raise PlexExtendedError("all_users cannot be combined with user or user_id")
+    else:
+        user, user_id = _effective_selectors(client, user, user_id)
+        if not user and user_id is None:
+            raise PlexExtendedError("Select a Plex history user or configure a default user")
 
     # Preserve the existing paging implementation exactly when no window is used.
     if window.since is None and window.before is None:
@@ -394,6 +411,7 @@ def _recently_watched(
             bool(criteria.get("include_summary", True)),
             criteria.get("library_id"),
             user_id,
+            all_users=all_users,
         )
         if user is not None or user_id is not None:
             users = client._user_map()
@@ -418,49 +436,33 @@ def _recently_watched(
     )
 
     matched: list[Any] = []
-    offset = 0
-    lower_boundary_reached = False
-    while len(matched) < max_results and not lower_boundary_reached:
-        page = list(
-            server.fetchItems(
-                history_key,
-                container_start=offset,
-                container_size=HISTORY_PAGE_SIZE,
-                maxresults=HISTORY_PAGE_SIZE,
-            )
-        )
-        if not page:
+    for item in client._history_rows(server, history_key):
+        viewed_epoch = _item_epoch(item, "viewedAt")
+        if viewed_epoch is None:
+            continue
+        if before_epoch is not None and viewed_epoch >= before_epoch:
+            continue
+        if since_epoch is not None and viewed_epoch < since_epoch:
             break
-
-        for item in page:
-            viewed_epoch = _item_epoch(item, "viewedAt")
-            if viewed_epoch is None:
-                continue
-            if before_epoch is not None and viewed_epoch >= before_epoch:
-                continue
-            if since_epoch is not None and viewed_epoch < since_epoch:
-                lower_boundary_reached = True
-                break
-            if media_types and getattr(item, "type", None) not in media_types:
-                continue
-            matched.append(item)
-            if len(matched) >= max_results:
-                break
-
-        if len(page) < HISTORY_PAGE_SIZE:
+        if account_id is not None and getattr(item, "accountID", None) != account_id:
+            continue
+        if media_types and getattr(item, "type", None) not in media_types:
+            continue
+        matched.append(item)
+        if len(matched) > max_results:
             break
-        offset += HISTORY_PAGE_SIZE
 
     result: dict[str, Any] = {
         "success": True,
-        "count": len(matched),
+        "results_truncated": len(matched) > max_results,
+        "count": min(len(matched), max_results),
         "results": [
-            client._serialize_item(
+            client._serialize_history(
                 item,
                 include_summary=include_summary,
                 users=users,
             )
-            for item in matched
+            for item in matched[:max_results]
         ],
     }
     result.update(window.response_fields())

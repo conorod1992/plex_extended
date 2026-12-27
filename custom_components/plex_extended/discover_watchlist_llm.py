@@ -24,11 +24,7 @@ class DiscoverSearchPlexTool(PlexTool):
     """Search Plex Discover rather than the local server library."""
 
     name = "plex_extended__discover_search"
-    description = (
-        "Search Plex Discover for movies or TV shows, including titles not present on the "
-        "local Plex server. Returns exact Discover guid values suitable for a later "
-        "Watchlist mutation when the user explicitly asks for one."
-    )
+    description = "Search Plex Discover beyond the local library. Returns Watchlist GUIDs."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)

@@ -9,7 +9,7 @@ from plexapi.exceptions import Unauthorized
 from plexapi.server import PlexServer
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import PlexExtendedClient, PlexExtendedError, _switched_user, positive_rating_key
 from .const import CONF_DEFAULT_USER_ID, DEFAULT_LIMIT
 
 
@@ -73,6 +73,13 @@ def resolve_user_context(
     if account_id == 1:
         return PlexUserContext(base_server, account_id, name, users)
 
+    # Local PMS IDs identify history rows, but switchUser resolves by name.
+    # An ID alone cannot disambiguate duplicate household names at that step.
+    if sum(value.casefold() == name.casefold() for value in users.values()) != 1:
+        raise PlexExtendedError(
+            f"Plex cannot switch to ambiguous household name '{name}'. Use unique names."
+        )
+
     cache = getattr(client, "_plex_extended_user_servers", None)
     if cache is None:
         cache = {}
@@ -88,7 +95,7 @@ def resolve_user_context(
             # household user. Re-check the already-used authenticated account
             # endpoint: if that now fails, let the raw auth/transport error escape
             # to PlexExtendedClient._async_run() so Home Assistant can reauth.
-            client._user_map()
+            base_server.query("/accounts")
             raise PlexExtendedError(
                 f"Plex rejected access for user '{name}'. The configured server account "
                 "must be the server owner to query another user's viewing state."
@@ -101,8 +108,17 @@ def resolve_user_context(
             raise PlexExtendedError(
                 f"Unable to switch Plex context to user '{name}': {err}"
             ) from err
+        # A missing switch token can leave PlexAPI connected anonymously on
+        # trusted networks. Never cache or use that as a household session.
+        if isinstance(server, PlexServer) and (
+            not server._token
+            or server._token == base_server._token
+            or server.machineIdentifier != base_server.machineIdentifier
+        ):
+            raise PlexExtendedError("Plex did not establish a distinct household session")
         cache[account_id] = server
 
+    _switched_user.set(account_id)
     return PlexUserContext(server, account_id, name, users)
 
 
@@ -163,6 +179,7 @@ def _media_details_for_context(
     criteria: dict[str, Any],
 ) -> dict[str, Any]:
     """Return one Plex item's metadata in the selected user's context."""
+    positive_rating_key(criteria["rating_key"])
     context = resolve_user_context(
         client,
         criteria.get("user"),
@@ -274,7 +291,7 @@ def _validate_user_context(
 ) -> dict[str, Any]:
     """Validate that Plex can operate as a selected user."""
     context = resolve_user_context(client, user_id=user_id)
-    context.server.library.sections()
+    client._sections(context.server)
     return {"user_id": context.user_id, "user": context.user}
 
 

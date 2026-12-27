@@ -23,12 +23,7 @@ class RelatedMediaPlexTool(PlexTool):
     """Return Plex-native related hubs for one local movie/show."""
 
     name = "plex_extended__related_media"
-    description = (
-        "Return Plex's own related/recommendation hubs for one exact local movie or TV "
-        "show rating_key, preserving categories such as related titles or shared people. "
-        "Use search/query_library first when the rating_key is not already known. Results "
-        "contain only local Plex media; never invent a rating_key."
-    )
+    description = "Find similar local movies or shows grouped by Plex hub."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)

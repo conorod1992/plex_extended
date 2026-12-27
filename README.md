@@ -235,7 +235,9 @@ Open:
 
 and choose a **Default Plex user**.
 
-If you leave the default unset, Plex Extended uses the Plex server/account context created during setup.
+If you leave the default unset, most actions use the Plex server/account context created during setup.
+
+**History privacy change.** For `recently_watched`, configure a default Plex user or pass `user` or `user_id`. Server owners can select their named account (ID 1) as the default. Automations that intentionally read all history visible to the server token must now set `all_users: true` without a user selector. This overrides the configured default for that call. Native Assist tools cannot request this option.
 
 User-aware capabilities include search metadata, structured watched-state filtering, TV progress, recent history, Continue Watching, On Deck, collections/playlists, media details and watched/unwatched writes.
 
@@ -353,6 +355,14 @@ Home Assistant also exposes field descriptions directly in **Developer Tools →
 
 ## Troubleshooting
 
+### The server address changed
+
+Open **Settings → Devices & services → Plex Extended** and choose **Reconfigure** from the server entry menu. If you connected through Plex, choose **Find server with Plex** to look up that same server using the saved login. Manual setups open the address form directly. Enter the new URL and a server token there. The integration checks the machine identifier before updating the entry and preserves the default user and Assist permissions.
+
+### A new library is missing
+
+Run `plex_extended.list_libraries` to refresh the library directory immediately. Other library lookups refresh the directory after five minutes. Each household user has a separate cache.
+
 ### Plex authorization succeeds but the browser tab stays open
 
 After Plex approval, Plex Extended asks the external browser tab/window to close and the original Home Assistant flow continues.
@@ -437,9 +447,7 @@ Plex Extended does **not** override, patch, or replace Home Assistant's `plex` i
 
 Both can be configured against the same Plex account/server at the same time.
 
-## v0.1.0 scope
-
-The initial release focuses on rich querying plus **narrowly scoped, verifiable mutations**.
+## Supported changes to Plex
 
 Included writes are limited to:
 
@@ -454,9 +462,11 @@ Plex Extended deliberately does **not** provide playback control, broad destruct
 The repository validation workflow runs:
 
 - Python compilation;
-- the fast backend/unit test suite;
-- real Home Assistant integration-contract tests against the declared minimum Home Assistant release and current stable;
+- unit tests and real PlexAPI tests against a local HTTP fixture;
+- Home Assistant integration tests on 2026.8.0, 2026.9.1 and 2026.10.4;
 - Home Assistant `hassfest`;
 - HACS validation.
+
+The nightly workflow runs PlexAPI 4.18.2 and the latest compatible version on Python 3.13 and 3.14. See the [release notes](CHANGELOG.md) for migration guidance.
 
 The real Home Assistant contract suite covers config-entry setup/unload, config and reauthentication flows, options, service registration/dispatch, multi-server behavior, mutation response contracts, and native LLM platform discovery.

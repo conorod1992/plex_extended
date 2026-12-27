@@ -25,6 +25,22 @@
           "machine_identifier": "Plex server"
         }
       },
+      "reconfigure": {
+        "title": "Update Plex server address",
+        "description": "Find the same server with your saved Plex login or enter its new address and token.",
+        "menu_options": {
+          "rediscover": "Find server with Plex",
+          "change_address": "Enter address and token"
+        }
+      },
+      "change_address": {
+        "title": "Update Plex server address",
+        "description": "Enter the new address and a server token. Plex Extended will verify the server identity before saving.",
+        "data": {
+          "base_url": "Plex server URL",
+          "token": "Plex server token"
+        }
+      },
       "reauth_confirm": {
         "title": "Reconnect Plex",
         "description": "Plex Extended can no longer authenticate. Choose how to reconnect this server.",
@@ -48,6 +64,8 @@
       "no_servers": "No Plex Media Servers were found for this Plex account.",
       "reauth_entry_missing": "The Plex Extended entry that requested reauthentication no longer exists.",
       "reauth_server_missing": "The previously configured Plex server is no longer available to this Plex account.",
+      "reconfigure_successful": "Plex server connection updated.",
+      "wrong_server": "This address belongs to a different Plex server. No changes were saved.",
       "reauth_successful": "Plex Extended was reconnected successfully.",
       "token_request_timeout": "Plex authorization timed out. Please try again."
     }

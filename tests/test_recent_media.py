@@ -305,6 +305,7 @@ def test_history_honors_since_and_before_while_paging() -> None:
         _client(server),
         {
             "since": "2026-09-07T15:00:00+00:00",
+            "user_id": 1,
             "before": "2026-09-07T18:00:00+00:00",
             "media_types": ["movie"],
             "limit": 10,
@@ -334,7 +335,7 @@ def test_episode_filter_works_without_window_in_selected_library() -> None:
          "include_summary": False},
     )
     assert [item["title"] for item in result["results"]] == ["Pilot"]
-    assert tv.recent_calls == [{"maxresults": 1, "libtype": "episode"}]
+    assert tv.recent_calls == [{"maxresults": 2, "libtype": "episode"}]
 
 
 def test_episode_filter_is_consistent_with_and_without_window() -> None:
@@ -390,3 +391,58 @@ def test_recently_added_default_uses_same_type_with_or_without_window() -> None:
     )
     assert [item["title"] for item in plain["results"]] == ["Resident Alien"]
     assert plain["results"] == bounded["results"]
+
+
+@pytest.mark.parametrize("window", [{}, {"since": "2026-01-01"}])
+def test_history_requires_scope_and_excludes_other_accounts(window):
+    viewed = datetime(2026, 9, 7, 17, tzinfo=ZoneInfo("UTC"))
+    other = _history("Other", viewed)
+    other.accountID = 7
+    server = FakeServer([], [other, _history("Mine", viewed)])
+    client = _client(server)
+    with pytest.raises(PlexExtendedError, match="default user"):
+        _recently_watched(client, window)
+    with pytest.raises(PlexExtendedError, match="cannot be combined"):
+        _recently_watched(client, dict(window, all_users=True, user_id=1))
+    assert not server.fetch_calls
+
+    client.entry.options[const.CONF_DEFAULT_USER_ID] = 1
+    scoped = _recently_watched(client, window)
+    assert "accountID=1" in server.fetch_calls[-1]["key"]
+    assert [row["title"] for row in scoped["results"]] == ["Mine"]
+    assert scoped["results"][0]["event"] == "viewed"
+    assert "view_count" not in scoped["results"][0]
+    household = _recently_watched(client, dict(window, all_users=True))
+    assert "accountID" not in server.fetch_calls[-1]["key"]
+    assert household["count"] == 2
+
+
+def test_new_episode_opt_in_and_explicit_type_precedence():
+    tv = FakeSection("2", "TV", "show")
+    now = datetime(2026, 9, 8, tzinfo=ZoneInfo("UTC"))
+    tv.items = [_episode("New", 1, 2, now), _episode("Older", 1, 1, now)]
+    client = _client(FakeServer([tv]))
+    assert _recently_added(client, {})["count"] == 0
+    result = _recently_added(client, {"include_new_episodes": True, "limit": 1})
+    assert result["count"] == 1 and result["results_truncated"]
+    assert _recently_added(client, {"include_new_episodes": True, "media_types": ["show"]})["count"] == 0
+
+
+@pytest.mark.parametrize("window", [{}, {"since": "2026-01-01"}])
+def test_ignored_history_offset_does_not_hold_client_lock(window):
+    viewed = datetime(2026, 9, 7, tzinfo=ZoneInfo("UTC"))
+    rows = [_history("Repeat", viewed) for _ in range(100)]
+    for index, row in enumerate(rows):
+        row.historyKey = f"/status/sessions/history/{index}"
+    server = FakeServer([])
+    offsets = []
+
+    def fetch(key, container_start, **kwargs):
+        offsets.append(container_start)
+        assert len(offsets) <= 2
+        return rows
+
+    server.fetchItems = fetch
+    with pytest.raises(PlexExtendedError, match="repeated a viewing history page"):
+        _recently_watched(_client(server), dict(window, user_id=1, media_types=["episode"]))
+    assert offsets == [0, 100]

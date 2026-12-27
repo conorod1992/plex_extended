@@ -184,7 +184,7 @@ def test_build_filters_maps_typed_criteria() -> None:
     assert filters["resolution"] == ["4k", "1080"]
     assert filters["hdr"] is True
     assert filters["addedAt>>"] == "30d"
-    assert filters["lastViewedAt<<"] == "2026-01-01"
+    assert filters["lastViewedAt<<"].date().isoformat() == "2026-01-01"
     assert post_filters["rating__gte"] == 7.5
     assert post_filters["audienceRating__lte"] == 9.0
     assert post_filters["duration__gte"] == 5_400_000
@@ -343,3 +343,14 @@ def test_query_library_uses_one_extra_match_for_truthful_truncation() -> None:
     assert result["count"] == 2
     assert result["results_truncated"] is True
     assert section.search_calls[0]["maxresults"] == 3
+
+
+def test_library_dates_use_ha_timezone_and_accept_explicit_offsets():
+    client = SimpleNamespace(hass=SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Dublin")))
+    filters, _ = _build_filters({
+        "added_after": "2026-07-01", "last_viewed_before": "2026-07-01T10:00:00Z",
+        "added_before": "-30d",
+    }, client)
+    assert filters["addedAt>>"].isoformat() == "2026-07-01T00:00:00+01:00"
+    assert filters["lastViewedAt<<"].isoformat() == "2026-07-01T11:00:00+01:00"
+    assert filters["addedAt<<"] == "-30d"

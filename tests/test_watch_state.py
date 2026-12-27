@@ -70,6 +70,8 @@ class FakeItem:
         self.title = title
         self.type = media_type
         self._watched = watched
+        self.leafCount = 5
+        self.viewedLeafCount = 5 if watched else 0
         self.mark_watched_calls = 0
         self.mark_unwatched_calls = 0
 
@@ -84,11 +86,13 @@ class FakeItem:
     def markWatched(self):
         self.mark_watched_calls += 1
         self._watched = True
+        self.viewedLeafCount = self.leafCount
         return self
 
     def markUnwatched(self):
         self.mark_unwatched_calls += 1
         self._watched = False
+        self.viewedLeafCount = 0
         return self
 
 
@@ -228,10 +232,10 @@ def test_explicit_user_override_beats_configured_default() -> None:
 
 def test_unsupported_item_type_fails_without_silent_success() -> None:
     server = FakeServer()
-    server.items["x"] = SimpleNamespace(ratingKey="x", title="Folder", type="directory")
+    server.items["77"] = SimpleNamespace(ratingKey="77", title="Folder", type="directory")
 
     with pytest.raises(PlexExtendedError, match="does not support watched-state changes"):
-        _set_watch_state(_client(server), {"rating_key": "x"}, watched=True)
+        _set_watch_state(_client(server), {"rating_key": "77"}, watched=True)
 
 
 def test_unconfirmed_server_state_is_an_error() -> None:
@@ -279,3 +283,13 @@ def test_watch_state_sequence_updates_then_skips_duplicate_writes() -> None:
     assert item.mark_watched_calls == 1
     assert item.mark_unwatched_calls == 1
     assert item.isPlayed is False
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_user_never_redirects_writes_to_owner(blank):
+    owner = FakeServer([SimpleNamespace(id=7, name="Guest")])
+    owner.items["42"] = FakeItem("42", "Movie", "movie", False)
+    with pytest.raises(PlexExtendedError, match="user"):
+        _set_watch_state(_client(owner, "7"), {"rating_key": "42", "user": blank}, watched=True)
+    assert not owner.fetch_calls
+    assert owner.items["42"].mark_watched_calls == 0

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import list_row, PlexExtendedClient, PlexExtendedError
 from .const import DEFAULT_LIMIT
 from .recent_media import RecentWindow, _added_filters, _item_epoch, _window
 from .user_context import PlexUserContext, resolve_user_context
@@ -43,7 +43,7 @@ def _tv_sections(
         return [selected]
     return [
         section
-        for section in server.library.sections()
+        for section in client._sections(server)
         if str(getattr(section, "type", "")) == "show"
     ]
 
@@ -173,6 +173,7 @@ def _scan_section(
         )
         truncated = truncated or len(found) > _CANDIDATE_SCAN_LIMIT
         for episode in found[:_CANDIDATE_SCAN_LIMIT]:
+            list_row(episode)
             rating_key = getattr(episode, "ratingKey", None)
             identity = str(rating_key) if rating_key is not None else f"object:{id(episode)}"
             if identity in seen:
@@ -201,6 +202,8 @@ def _tv_catch_up(
     max_groups = client._normalize_limit(criteria.get("limit", DEFAULT_LIMIT))
     episode_limit = client._normalize_limit(criteria.get("episode_limit", DEFAULT_LIMIT))
 
+    started_only = bool(criteria.get("started_only", False))
+    started: set[str] = set()
     groups: dict[tuple[str, str], _CatchUpGroup] = {}
     seen: set[tuple[str, str]] = set()
     candidate_scan_truncated = False
@@ -217,6 +220,19 @@ def _tv_catch_up(
             include_in_progress=include_in_progress,
         )
         candidate_scan_truncated = candidate_scan_truncated or truncated
+        if started_only:
+            # Progress on an older episode also qualifies a newly added episode.
+            progress = candidates
+            if window.since or window.before or not include_in_progress:
+                progress = list(section.search(
+                    libtype="episode", filters={"inProgress": True},
+                    maxresults=_CANDIDATE_SCAN_LIMIT + 1,
+                ))
+                candidate_scan_truncated |= len(progress) > _CANDIDATE_SCAN_LIMIT
+                progress = progress[:_CANDIDATE_SCAN_LIMIT]
+            for row in progress:
+                if _is_in_progress(list_row(row)):
+                    started.add(str(getattr(row, "grandparentRatingKey", None)))
         for episode in candidates:
             if str(getattr(episode, "type", "")) != "episode":
                 continue
@@ -258,6 +274,17 @@ def _tv_catch_up(
                 else min(group.oldest_epoch, epoch)
             )
 
+    if started_only:
+        # Batch lifetime show counts outside the episode addition window.
+        keys = {group.show_rating_key for group in groups.values() if group.show_rating_key}
+        ids = sorted(int(key) for key in keys - started if key.isascii() and key.isdecimal())
+        for start in range(0, len(ids), 100):
+            for show in context.server.fetchItems(ids[start:start + 100]):
+                list_row(show)
+                if getattr(show, "viewedLeafCount", 0) or getattr(show, "lastViewedAt", None):
+                    started.add(str(show.ratingKey))
+        groups = {key: group for key, group in groups.items() if group.show_rating_key in started}
+
     ordered = sorted(
         groups.values(),
         key=lambda group: (-group.newest_epoch, group.title.casefold()),
@@ -281,6 +308,7 @@ def _tv_catch_up(
         "results_truncated": len(ordered) > len(returned_groups),
         "candidate_scan_truncated": candidate_scan_truncated,
         "candidate_scan_limit_per_query": _CANDIDATE_SCAN_LIMIT,
+        "started_only": started_only,
         "include_specials": include_specials,
         "include_in_progress": include_in_progress,
         "results": [

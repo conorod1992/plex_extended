@@ -302,6 +302,76 @@ class PlexExtendedConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=data[CONF_SERVER_NAME], data=data)
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Offer account discovery only when the original login is available."""
+        entry = self._get_reconfigure_entry()
+        if not entry.data.get(CONF_ACCOUNT_TOKEN):
+            return await self.async_step_change_address()
+        return self.async_show_menu(
+            step_id="reconfigure", menu_options=["rediscover", "change_address"]
+        )
+
+    async def async_step_rediscover(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Resolve only the configured machine through the stored Plex account."""
+        entry = self._get_reconfigure_entry()
+        try:
+            resources = await self.hass.async_add_executor_job(
+                _discover_servers, entry.data[CONF_ACCOUNT_TOKEN]
+            )
+            resource = next(
+                (r for r in resources if str(r.clientIdentifier) == entry.data[CONF_MACHINE_IDENTIFIER]),
+                None,
+            )
+            if resource is None:
+                return self.async_abort(reason="reauth_server_missing")
+            data = await self.hass.async_add_executor_job(_connect_resource, resource)
+        except Unauthorized:
+            return self.async_abort(reason="invalid_auth")
+        except Exception:
+            return self.async_abort(reason="cannot_connect")
+        return self._finish_address_change(entry, data)
+
+    async def async_step_change_address(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Never forward a stored token to a manually supplied address."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            try:
+                data = await self.hass.async_add_executor_job(
+                    _connect_manual, user_input[CONF_BASE_URL], user_input[CONF_TOKEN]
+                )
+            except Unauthorized:
+                errors["base"] = "invalid_auth"
+            except Exception:
+                errors["base"] = "cannot_connect"
+            else:
+                return self._finish_address_change(entry, data)
+        return self.async_show_form(
+            step_id="change_address",
+            data_schema=vol.Schema({
+                vol.Required(CONF_BASE_URL, default=entry.data[CONF_BASE_URL]): cv.url,
+                vol.Required(CONF_TOKEN): vol.All(str, vol.Length(min=1)),
+            }),
+            errors=errors,
+        )
+
+    @callback
+    def _finish_address_change(
+        self, entry: ConfigEntry, data: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Verify the connected server before committing any credential changes."""
+        if data[CONF_MACHINE_IDENTIFIER] != entry.data[CONF_MACHINE_IDENTIFIER]:
+            return self.async_abort(reason="wrong_server")
+        return self.async_update_reload_and_abort(
+            entry, data_updates=data, reason="reconfigure_successful"
+        )
+
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
@@ -331,7 +401,7 @@ class PlexExtendedOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Configure Plex user context and native Assist exposure."""
-        client = self.config_entry.runtime_data
+        client = getattr(self.config_entry, "runtime_data", None)
         if not isinstance(client, PlexExtendedClient):
             return self.async_abort(reason="not_loaded")
 
@@ -340,14 +410,13 @@ class PlexExtendedOptionsFlow(OptionsFlow):
         except PlexExtendedError:
             return self.async_abort(reason="cannot_load_users")
 
-        # The current authenticated Plex account is always available as the
-        # empty/default choice. PMS local account ID 1 is the server owner and
-        # would otherwise duplicate that choice for the normal owner-auth setup.
-        choices: dict[str, str] = {"": "Configured Plex account"}
+        # An unset user cannot scope history. Keep the explicit owner ID even
+        # when both choices use the same credentials for other actions.
+        choices: dict[str, str] = {"": "No default user (select a user for history)"}
         for user in users_result.get("users", []):
             user_id = str(user.get("id", ""))
             name = str(user.get("name", ""))
-            if user_id and user_id != "1" and name:
+            if user_id and name:
                 choices[user_id] = f"{name} (ID {user_id})"
 
         errors: dict[str, str] = {}

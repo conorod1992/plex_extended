@@ -34,15 +34,7 @@ class LibrarySummaryPlexTool(QueryLibraryPlexTool):
     """Count and facet Plex media using the structured library-query filters."""
 
     name = "plex_extended__library_summary"
-    description = (
-        "Return an exact aggregate count for Plex media matching structured library "
-        "criteria, optionally with compact facet breakdowns or total duration. Use this "
-        "instead of query_library when the user asks how many items match, how the library "
-        "is distributed by genre/year/decade/resolution/watch state/content rating/studio/"
-        "collection/label/country/language/codec/container/channel count, or for the total "
-        "runtime of matching media. Viewing-state criteria use "
-        "the configured default Plex user unless user or user_id explicitly overrides it."
-    )
+    description = "Count matching library items, group by facet or total their runtime."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)

@@ -65,6 +65,10 @@ response_variable: plex_results
 
 Useful optional selectors include `library`, `library_id`, `user`, `user_id`, and `config_entry_id`.
 
+List responses report `results_truncated` when more matching items were observed than returned. The flag describes the items Plex supplied. Personal hubs can have their own server-side limits.
+
+Depending on available Plex metadata, results can include `imdb_id`, `tmdb_id`, `user_rating`, `release_date`, show and season episode counts, and track and disc numbers. A list can omit fields that require a separate lookup. Request `media_details` for a selected local item.
+
 Use this when you know roughly what a title is called. Use `query_library` when you want structured filters instead.
 
 ### `plex_extended.query_library`
@@ -108,6 +112,8 @@ Supported criteria include:
 - sorting.
 
 `media_type` can be `movie`, `show`, `season`, `episode`, `artist`, `album`, or `track`.
+
+Absolute addition and viewing filters accept ISO dates and timestamps. Dates and times without an offset use the Home Assistant timezone. Relative Plex values such as `30d` still work. These rules also apply to library summaries.
 
 Language/label/country/duplicate/unmatched criteria use Plex server-side filtering. Codec/container/channel filters use PlexAPI-side XML filtering after the server-native candidate query, so very broad technical filters can require more metadata transfer.
 
@@ -201,6 +207,8 @@ The response also provides `remaining_duration_ms` and `remaining_duration_minut
 
 ### `plex_extended.tv_catch_up`
 
+Set `started_only: true` to keep shows with previous viewing activity or an episode in progress for the selected user, even when that activity predates the addition window.
+
 Returns remaining TV episodes across shows for the selected/default Plex user.
 
 ```yaml
@@ -222,6 +230,8 @@ Season 0/specials are excluded by default. Results distinguish never-started and
 
 ### `plex_extended.recently_added`
 
+Set `include_new_episodes: true` to include episodes added to existing shows alongside newly added shows. Explicit `media_types` and TV grouping take precedence. Check `candidate_scan_truncated` for incomplete scans and `results_truncated` for omitted results.
+
 Returns recently added local media.
 
 ```yaml
@@ -237,11 +247,14 @@ Use either `within_days` or `since`/`before`. `group_tv_by` can be `none`, `show
 
 ### `plex_extended.recently_watched`
 
-Returns Plex viewing history newest-first.
+Returns Plex viewing history newest-first. Choose a default Plex user or supply `user` or `user_id`. To request all history accessible to the server token, pass `all_users: true` alone in place of a user selector. This overrides the default user.
+
+History rows report `event: viewed` and the viewing time when available. They omit current watch state, progress and lifetime play counts. Deleted items can lack a `rating_key`. Use `media_details` for current state when a key is available.
 
 ```yaml
 action: plex_extended.recently_watched
 data:
+  user_id: "1"
   since: "2026-09-01"
   before: "2026-09-08"
   media_types:
@@ -470,7 +483,7 @@ Tests the configured Plex server connection and returns basic server identity in
 
 Viewing state is user-specific. Actions that depend on watched/progress/history state use the configured **Default Plex user** unless a call provides `user` or `user_id`.
 
-`user_id` is the stable Plex account ID returned by `list_users`. If both name and ID are supplied, they must identify the same user.
+`user_id` is the stable Plex account ID returned by `list_users`. If both name and ID are supplied, they must identify the same user. Omit unused selectors. Blank names are rejected. Household switching requires unique names because Plex resolves the switch by name, even when the action selected a local account ID. History can still filter directly by ID.
 
 Plex user switching requires the Plex account/token used to configure Plex Extended to be the server owner/admin. A non-owner connection to a shared server can use its normal server context but cannot switch into another household user's context.
 
