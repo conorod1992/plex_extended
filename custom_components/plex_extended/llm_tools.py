@@ -66,6 +66,23 @@ LLM_DURATION = vol.All(vol.Coerce(float), vol.Range(min=0))
 LLM_WINDOW_DAYS = vol.All(vol.Coerce(int), vol.Range(min=1, max=3650))
 
 
+def _compact(value: Any) -> Any:
+    """Copy list payloads without artwork paths or unbounded cast lists."""
+    if isinstance(value, list):
+        return [_compact(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    row = {}
+    for key, item in value.items():
+        if key == "thumb" or (key == "guid" and value.get("rating_key")):
+            continue
+        if key == "actors" and isinstance(item, list) and len(item) > 5:
+            row["actors_truncated"] = True
+            item = item[:5]
+        row[key] = _compact(item)
+    return row
+
+
 class PlexTool(Tool):
     """Base class for Plex Extended LLM tools."""
 
@@ -123,7 +140,18 @@ class PlexTool(Tool):
     async def _call(self, awaitable: Any) -> JsonObjectType:
         """Translate client errors to Home Assistant tool errors."""
         try:
-            return await awaitable
+            response = await awaitable
+            if self.name in {
+                "plex_extended__search", "plex_extended__query_library",
+                "plex_extended__watch_status", "plex_extended__tv_catch_up",
+                "plex_extended__related_media", "plex_extended__recently_added",
+                "plex_extended__recently_watched", "plex_extended__on_deck",
+                "plex_extended__continue_watching", "plex_extended__collection_items",
+                "plex_extended__playlist_items", "plex_extended__list_collections",
+                "plex_extended__list_playlists",
+            }:
+                return _compact(response)
+            return response
         except PlexExtendedAuthenticationError as err:
             raise HomeAssistantError(
                 "Plex authorization failed; Home Assistant has requested reauthentication"
@@ -136,11 +164,7 @@ class SearchPlexTool(PlexTool):
     """Search Plex libraries."""
 
     name = "plex_extended__search"
-    description = (
-        "Search Plex libraries for media titles. Viewing-state fields in results use the "
-        "configured default Plex user unless user or user_id explicitly overrides it. "
-        "Results are compact by default; use media_details for full details."
-    )
+    description = "Find local titles by name. Use query_library for filters."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -174,13 +198,7 @@ class QueryLibraryPlexTool(PlexTool):
     """Run a filtered Plex library query."""
 
     name = "plex_extended__query_library"
-    description = (
-        "Find Plex media by structured criteria rather than title similarity. Use this "
-        "for genre, people, year, collections, language/labels/country, duplicate or "
-        "match state, watched state, runtime, resolution/HDR, codec/container/channels, "
-        "ratings, dates, or sorting. Viewing-state filters use the configured default "
-        "Plex user unless user or user_id explicitly overrides it."
-    )
+    description = "List local media by genre, cast, dates, ratings, playback or technical filters."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -253,12 +271,7 @@ class WatchStatusPlexTool(PlexTool):
     """Return episode-level viewing progress for one TV show."""
 
     name = "plex_extended__watch_status"
-    description = (
-        "Get TV-show viewing progress: completion, watched/unwatched episode counts, "
-        "the last watched/current episode, and the next episode to watch. The configured "
-        "default Plex user is used unless user or user_id explicitly overrides it. Use a "
-        "known show rating_key when available; title and optional year can also resolve it."
-    )
+    description = "Progress and next episode for one show by key or exact title."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -292,12 +305,7 @@ class RecentlyAddedPlexTool(PlexTool):
     """Return recently added Plex media."""
 
     name = "plex_extended__recently_added"
-    description = (
-        "Return recently added Plex items, optionally bounded by since/before or "
-        "within_days. TV episode additions can be grouped by show or season to avoid "
-        "large episode-by-episode responses. Viewing-state fields use the configured "
-        "default Plex user unless user or user_id explicitly overrides it."
-    )
+    description = "New library additions. Group TV episodes by show or season."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -333,11 +341,7 @@ class RecentlyWatchedPlexTool(PlexTool):
     """Return Plex watch history."""
 
     name = "plex_extended__recently_watched"
-    description = (
-        "Return Plex watch history, optionally filtered by library, media type, and an "
-        "exact since/before or within_days time window. Supply user or user_id "
-        "unless a default Plex user is configured."
-    )
+    description = "Viewing history for one explicit or default user."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -369,10 +373,7 @@ class ContinueWatchingPlexTool(PlexTool):
     """Return Continue Watching items."""
 
     name = "plex_extended__continue_watching"
-    description = (
-        "Return personalized Plex Continue Watching items. The configured default Plex "
-        "user is used unless user or user_id explicitly overrides it."
-    )
+    description = "Personalized Continue Watching hub."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -404,10 +405,7 @@ class OnDeckPlexTool(PlexTool):
     """Return Plex On Deck items."""
 
     name = "plex_extended__on_deck"
-    description = (
-        "Return personalized Plex On Deck items. The configured default Plex user is "
-        "used unless user or user_id explicitly overrides it."
-    )
+    description = "Personalized On Deck queue."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -437,11 +435,7 @@ class MediaDetailsPlexTool(PlexTool):
     """Return metadata for a known Plex item."""
 
     name = "plex_extended__media_details"
-    description = (
-        "Get detailed metadata for a Plex item using a rating_key returned by another "
-        "Plex tool. Viewing-state/progress fields use the configured default Plex user "
-        "unless user or user_id explicitly overrides it."
-    )
+    description = "Full metadata and optional streams for one local item."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -533,10 +527,7 @@ class ListCollectionsPlexTool(PlexTool):
     """List Plex collections."""
 
     name = "plex_extended__list_collections"
-    description = (
-        "List Plex collections visible to the configured/default Plex user. Use this to "
-        "discover a collection rating_key before calling collection_items."
-    )
+    description = "Find collection names and keys."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -568,10 +559,7 @@ class CollectionItemsPlexTool(PlexTool):
     """Return items from one Plex collection."""
 
     name = "plex_extended__collection_items"
-    description = (
-        "Return items in a Plex collection. Prefer a collection rating_key from "
-        "list_collections; an exact collection title can also be used when unambiguous."
-    )
+    description = "Browse one local collection by key or exact title."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -604,10 +592,7 @@ class ListPlaylistsPlexTool(PlexTool):
     """List Plex playlists."""
 
     name = "plex_extended__list_playlists"
-    description = (
-        "List Plex video/audio/photo playlists visible to the configured/default Plex "
-        "user. Use the returned rating_key for playlist_items when possible."
-    )
+    description = "Find playlist names, types and keys."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -638,10 +623,7 @@ class PlaylistItemsPlexTool(PlexTool):
     """Return items from one Plex playlist."""
 
     name = "plex_extended__playlist_items"
-    description = (
-        "Return items in one Plex playlist. Prefer a playlist rating_key from "
-        "list_playlists; an exact title is accepted when unambiguous."
-    )
+    description = "Browse one playlist by key or exact title."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -673,11 +655,7 @@ class WatchlistPlexTool(PlexTool):
     """Return the configured Plex account's plex.tv Watchlist."""
 
     name = "plex_extended__watchlist"
-    description = (
-        "Return the configured Plex account's plex.tv Watchlist and optionally match each "
-        "movie/show to local server media by Plex GUID. This account-level Watchlist is "
-        "not changed by the integration's default household Plex user setting."
-    )
+    description = "Account Watchlist with optional local matches by GUID."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)
@@ -804,29 +782,11 @@ def async_get_tools(
             ListUsersPlexTool(clients),
         ],
         prompt=(
-            "Use Plex Extended tools for questions about the user's Plex library, watch "
-            "history, recently added media, Continue Watching, On Deck, TV viewing "
-            "progress, collections, playlists, or Plex Watchlist. Media/viewing-state "
-            "tools use the Plex user configured as the integration default; do not supply "
-            "user/user_id unless the request clearly asks about a different Plex user. "
-            "The plex.tv Watchlist is account-level and belongs to the configured Plex "
-            "account, so the default household user does not apply to watchlist. Use "
-            "search for title/name lookup and query_library for structured media discovery "
-            "or recommendations involving genres, people, years, watched state, runtime, "
-            "quality, ratings, dates, or sorting. Use list_collections/list_playlists to "
-            "resolve stable rating keys before collection_items/playlist_items. Watchlist "
-            "can match online entries to local Plex media by GUID, which is useful for "
-            "questions about which Watchlist items are already on the server. For recent "
-            "media questions, use within_days for relative windows or since/before for "
-            "explicit ranges. For broad recently-added TV questions, group_tv_by=show or "
-            "season can avoid returning many individual episodes. Use watch_status for "
-            "questions such as where the user is up to in a TV show, whether it is "
-            "complete, or which episode should be watched next. mark_watched and "
-            "mark_unwatched change Plex data: use them only when the user explicitly asks "
-            "to change watch state, first resolve an exact local rating_key with a read "
-            "tool, and never invent a rating_key. A show/season mutation also affects its "
-            "child episodes. Search/list results are intentionally compact and omit "
-            "summaries by default; call media_details for a selected local item when "
-            "detailed metadata or its summary is needed."
+            "Use the default Plex user unless another is requested. Ask which user if "
+            "history requires one. Use search for titles, query_library for filters, "
+            "media_details for one local result. Resolve collection and playlist keys "
+            "with their list tools. Use within_days or since/before, never both. "
+            "Never invent IDs. Use media_details for the full cast. "
+            "Do not treat truncated lists as complete."
         ),
     )

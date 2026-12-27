@@ -65,6 +65,10 @@ response_variable: plex_results
 
 Useful optional selectors include `library`, `library_id`, `user`, `user_id`, and `config_entry_id`.
 
+List responses report `results_truncated` when more matching items were observed than returned. The flag describes the items Plex supplied. Personal hubs can have their own server-side limits.
+
+Depending on available Plex metadata, results can include `imdb_id`, `tmdb_id`, `user_rating`, `release_date`, show and season episode counts, and track and disc numbers. A list can omit fields that require a separate lookup. Request `media_details` for a selected local item.
+
 Use this when you know roughly what a title is called. Use `query_library` when you want structured filters instead.
 
 ### `plex_extended.query_library`

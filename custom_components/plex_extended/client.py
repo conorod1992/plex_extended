@@ -824,15 +824,16 @@ class PlexExtendedClient:
         """Return details for a Plex rating key."""
         target_server = server or self._require_server()
         item = target_server.fetchItem(positive_rating_key(rating_key))
-        return {
-            "success": True,
-            "result": self._serialize_item(
-                item,
-                include_summary=True,
-                include_technical=include_technical,
-                include_streams=include_streams,
-            ),
-        }
+        result = self._serialize_item(
+            item,
+            include_summary=True,
+            include_technical=include_technical,
+            include_streams=include_streams,
+        )
+        actors = _tag_names(getattr(item, "roles", None))
+        if actors:
+            result["actors"] = actors
+        return {"success": True, "result": result}
 
     async def async_media_details(
         self, rating_key: str, include_technical: bool = True,

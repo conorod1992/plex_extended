@@ -38,6 +38,84 @@ from .llm_tools import (
 from .related_media_llm import RelatedMediaPlexTool
 from .tv_catch_up_llm import TvCatchUpPlexTool
 
+# Shared by every schema that exposes a selector. Keep repeated text brief.
+_PARAMETER_HELP = {
+    "server": "Configured server",
+    "library": "Exact library name",
+    "library_id": "From list_libraries",
+    "user": "Plex user name",
+    "user_id": "From list_users",
+    "limit": "Maximum results",
+    "title": "Media or list title",
+    "query": "Title or name",
+    "search_types": "Title categories",
+    "media_type": "Item type",
+    "media_types": "Allowed item types",
+    "playlist_type": "Playlist category",
+    "rating_key": "Exact local ID from Plex",
+    "rating_keys": "Ordered local IDs",
+    "playlist_rating_key": "From list_playlists",
+    "guid": "Exact Discover GUID",
+    "genres": "Any listed genre",
+    "genres_all": "All listed genres",
+    "actors": "Cast names",
+    "directors": "Director names",
+    "collections": "Collection names",
+    "content_ratings": "Classifications e.g. PG",
+    "studios": "Studio names",
+    "audio_languages": "Audio languages",
+    "subtitle_languages": "Subtitle languages",
+    "labels": "Plex labels",
+    "countries": "Production countries",
+    "duplicates": "Multiple copies",
+    "unmatched": "Missing metadata match",
+    "video_codecs": "E.g. hevc",
+    "audio_codecs": "E.g. aac",
+    "containers": "E.g. mkv",
+    "audio_channels": "Channel counts e.g. 6",
+    "year": "Release year",
+    "year_min": "Earliest year",
+    "year_max": "Latest year",
+    "decade": "First year e.g. 1990",
+    "watched_state": "Playback filter",
+    "resolutions": "E.g. 1080 or 4k",
+    "hdr": "Dynamic range",
+    "duration_min_minutes": "Minimum minutes",
+    "duration_max_minutes": "Maximum minutes",
+    "added_after": "ISO date/time or 30d",
+    "added_before": "ISO date/time or 30d",
+    "last_viewed_after": "ISO date/time or 30d",
+    "last_viewed_before": "ISO date/time or 30d",
+    "sort_by": "Ordering field",
+    "sort_order": "Sort direction",
+    "since": "Inclusive ISO date/time",
+    "before": "Exclusive ISO date/time",
+    "within_days": "Last N days",
+    "group_tv_by": "Group episode additions",
+    "include_new_episodes": "Also include episodes",
+    "include_summary": "Include synopsis",
+    "include_technical": "Include media formats",
+    "include_streams": "Include stream details",
+    "include_specials": "Include season zero",
+    "include_seasons": "Per-season progress",
+    "include_in_progress": "Include partial plays",
+    "started_only": "Previously started shows",
+    "episode_limit": "Episodes per show",
+    "hub_limit": "Maximum groups",
+    "item_limit": "Items per group",
+    "filter": "Watchlist availability",
+    "match_local": "Find local copies",
+    "facets": "Group counts by field",
+    "facet_limit": "Values per field",
+    "include_total_duration": "Sum runtime",
+    "states": "Playback states",
+    "locality": "Player network",
+    **{
+        f"{source}_rating_{bound}": "Scale 0–10"
+        for source in ("user", "critic", "audience") for bound in ("min", "max")
+    },
+}
+
 _MUTATION_TOOL_NAMES = {
     "plex_extended__mark_watched",
     "plex_extended__mark_unwatched",
@@ -48,29 +126,14 @@ _MUTATION_PROMPT = (
     "a read tool, and never invent a rating_key. A show/season mutation also affects its "
     "child episodes."
 )
-_ACTIVE_STREAMS_PROMPT = (
-    " Use active_streams for questions about what is playing on Plex right now, who is "
-    "currently using Plex, player/playback state, progress, local versus remote playback, "
-    "or whether a current session is direct play, direct stream, or transcoding."
-)
+_ACTIVE_STREAMS_PROMPT = " Use active_streams for live playback."
 _TV_CATCH_UP_PROMPT = (
-    " Use tv_catch_up for cross-show questions about unwatched or in-progress TV episodes, "
-    "new episodes the user has not finished, or what they have to catch up on. Use its "
-    "within_days/since/before fields when the user specifies a recent time period. Use "
-    "watch_status instead when the question is about progress or the next episode in one "
-    "specific show."
+    " Use tv_catch_up across shows. For one show's progress use watch_status instead."
 )
 _RELATED_MEDIA_PROMPT = (
-    " Use related_media when the user asks for local Plex movies or shows related/similar "
-    "to a particular local title. Resolve the seed title to an exact local rating_key with "
-    "search or query_library first. Preserve Plex's returned hub categories as explanation "
-    "of why items are related; do not invent a ranking across different hubs."
+    " For related_media resolve the local key first and do not invent a ranking across different hubs."
 )
-_DISCOVER_PROMPT = (
-    " Use discover_search for movies/shows in Plex Discover, especially titles that may "
-    "not exist on the local server. Discover and Watchlist are scoped to the configured "
-    "plex.tv account rather than the household default Plex user."
-)
+_DISCOVER_PROMPT = " Discover and Watchlist use the configured plex.tv account."
 _WATCHLIST_MUTATION_PROMPT = (
     " add_to_watchlist and remove_from_watchlist change the configured plex.tv account: "
     "use them only for an explicit user request and only with the exact guid and title "
@@ -84,11 +147,7 @@ _PLAYLIST_MUTATION_PROMPT = (
     "an existing playlist_rating_key with list_playlists before add/remove. Never invent "
     "identifiers. Smart and radio playlists are read-only for these tools."
 )
-_LIBRARY_SUMMARY_PROMPT = (
-    " Use library_summary instead of query_library when the user wants an exact count, "
-    "a grouped breakdown/facet, or total runtime rather than a list of matching media. "
-    "Request only the facets needed for the answer to keep responses compact."
-)
+_LIBRARY_SUMMARY_PROMPT = " Use library_summary for counts, breakdowns and total runtime."
 
 
 class _RestrictedMarkWatchedPlexTool(MarkWatchedPlexTool):
@@ -225,9 +284,13 @@ def async_get_tools(
             ]
         )
 
+    for tool in tools:
+        for field in tool.parameters.schema:
+            field.description = _PARAMETER_HELP.get(str(field), field.description)
+
     prompt = result.prompt
-    if not mutation_clients and prompt:
-        prompt = prompt.replace(_MUTATION_PROMPT, "")
+    if mutation_clients:
+        prompt = f"{prompt or ''}{_MUTATION_PROMPT}"
     prompt = (
         f"{prompt or ''}{_ACTIVE_STREAMS_PROMPT}{_TV_CATCH_UP_PROMPT}"
         f"{_RELATED_MEDIA_PROMPT}{_LIBRARY_SUMMARY_PROMPT}{_DISCOVER_PROMPT}"

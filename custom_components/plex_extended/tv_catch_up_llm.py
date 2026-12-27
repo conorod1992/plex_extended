@@ -23,14 +23,7 @@ class TvCatchUpPlexTool(PlexTool):
     """Return unwatched/in-progress TV episodes grouped by show."""
 
     name = "plex_extended__tv_catch_up"
-    description = (
-        "Return TV episodes the selected/default Plex user still has to watch, grouped by "
-        "show and ordered by newest addition. Optionally restrict to episodes added within "
-        "a relative or absolute time window. Use this for questions such as what new TV "
-        "episodes are waiting, which shows have new unwatched episodes, or what the user "
-        "has to catch up on across shows. For detailed progress in one named show, use "
-        "watch_status instead."
-    )
+    description = "Remaining episodes across shows, newest additions first."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)

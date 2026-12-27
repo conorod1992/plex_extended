@@ -92,8 +92,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             payload = (
                 '<MediaContainer size="1">'
                 f'<Video type="movie" title="Movie {rating_key - 100}" '
-                f'ratingKey="{rating_key}" viewCount="{int(self.played)}" key="{url.path}" />'
-                '</MediaContainer>'
+                f'ratingKey="{rating_key}" viewCount="{int(self.played)}" key="{url.path}">'
+                + "".join(f'<Role tag="Actor {n}" />' for n in range(8))
+                + '</Video></MediaContainer>'
             )
         elif url.path in {"/playlists/9/items", "/library/metadata/8/children"}:
             start = int(self.headers.get("X-Plex-Container-Start", "0"))
@@ -235,7 +236,9 @@ def test_local_keys_use_metadata_and_verify_both_changes(integration_client):
 
     handler, client = integration_client
     criteria = {"rating_key": "101", "include_technical": False}
-    assert _media_details_for_context(client, criteria)["result"]["rating_key"] == "101"
+    details = _media_details_for_context(client, criteria)["result"]
+    assert details["rating_key"] == "101"
+    assert details["actors"] == [f"Actor {n}" for n in range(8)]
     for watched in (True, False):
         result = _set_watch_state(client, criteria, watched=watched)
         assert result["changed"] and result["watched"] is watched

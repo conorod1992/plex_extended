@@ -21,12 +21,7 @@ class ActiveStreamsPlexTool(PlexTool):
     """Return active playback sessions from Plex."""
 
     name = "plex_extended__active_streams"
-    description = (
-        "Return current Plex playback sessions: who is watching/listening, the media, "
-        "player and playback state, progress, local/remote location, source quality, and "
-        "whether delivery is direct play, direct stream, or transcode. Use this for "
-        "questions about what is playing now or who is currently using Plex."
-    )
+    description = "See what is playing now, by user, player, delivery mode and progress."
 
     def __init__(self, clients: dict[str, PlexExtendedClient]) -> None:
         super().__init__(clients)

@@ -318,3 +318,79 @@ async def test_manual_reauthentication_rejects_different_server(
     assert finished["type"] is FlowResultType.ABORT
     assert finished["reason"] == "reauth_server_missing"
     assert entry.data[CONF_SERVER_TOKEN] == "old-token"
+
+
+async def test_manual_reconfigure_validates_machine_and_keeps_options(
+    hass, entry_factory, mock_connect
+):
+    from homeassistant.config_entries import SOURCE_RECONFIGURE
+
+    entry = entry_factory(options={CONF_DEFAULT_USER_ID: "7"})
+    await hass.config_entries.async_setup(entry.entry_id)
+    for identifier, reason in (("other", "wrong_server"), ("machine-a", "reconfigure_successful")):
+        form = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        assert form["step_id"] == "change_address"
+        data = _server_data(machine_identifier=identifier, token="replacement")
+        data[CONF_BASE_URL] = "https://new.example:32400"
+        with patch("custom_components.plex_extended.config_flow._connect_manual",
+                   return_value=data) as connect:
+            result = await hass.config_entries.flow.async_configure(
+                form["flow_id"], {CONF_BASE_URL: data[CONF_BASE_URL], CONF_TOKEN: "replacement"}
+            )
+        connect.assert_called_once_with(data[CONF_BASE_URL], "replacement")
+        assert result["reason"] == reason
+        await hass.async_block_till_done()
+        if identifier == "other":
+            assert entry.data[CONF_SERVER_TOKEN] == "server-token-a"
+            assert entry.data[CONF_BASE_URL] != data[CONF_BASE_URL]
+    assert entry.data[CONF_BASE_URL] == "https://new.example:32400"
+    assert entry.options[CONF_DEFAULT_USER_ID] == "7"
+    assert entry.unique_id == "machine-a"
+
+
+async def test_reconfigure_discovery_only_connects_original_machine(
+    hass, entry_factory, mock_connect
+):
+    from homeassistant.config_entries import SOURCE_RECONFIGURE
+
+    entry = entry_factory()
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_ACCOUNT_TOKEN: "login", CONF_CLIENT_ID: "client"}
+    )
+    await hass.config_entries.async_setup(entry.entry_id)
+    original = SimpleNamespace(clientIdentifier="machine-a")
+    other = SimpleNamespace(clientIdentifier="other")
+    for resources, actual, expected in (
+        ([other], "other", "reauth_server_missing"),
+        ([other, original], "other", "wrong_server"),
+        ([other, original], "machine-a", "reconfigure_successful"),
+    ):
+        menu = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        assert menu["type"] is FlowResultType.MENU
+        data = _server_data(machine_identifier=actual, token="fresh")
+        with (
+            patch("custom_components.plex_extended.config_flow._discover_servers",
+                  return_value=resources) as discover,
+            patch("custom_components.plex_extended.config_flow._connect_resource",
+                  return_value=data) as connect,
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                menu["flow_id"], {"next_step_id": "rediscover"}
+            )
+        discover.assert_called_once_with("login")
+        if original in resources:
+            connect.assert_called_once_with(original)
+        else:
+            connect.assert_not_called()
+        assert result["reason"] == expected
+        await hass.async_block_till_done()
+        if expected != "reconfigure_successful":
+            assert entry.data[CONF_SERVER_TOKEN] == "server-token-a"
+    assert entry.data[CONF_ACCOUNT_TOKEN] == "login"
+    assert entry.data[CONF_CLIENT_ID] == "client"
+    assert entry.data[CONF_SERVER_TOKEN] == "fresh"
+    assert entry.unique_id == "machine-a"
