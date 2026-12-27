@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import list_row, PlexExtendedClient, PlexExtendedError
 from .const import DEFAULT_FACET_LIMIT, LIBRARY_SUMMARY_FACETS, MAX_FACET_LIMIT
 from .library_query import _build_filters, _resolve_query_section
 from .user_context import PlexUserContext, resolve_user_context
@@ -95,15 +95,15 @@ def _matching_items(
     post_filters: dict[str, Any],
 ) -> list[Any]:
     """Materialize the complete exact result set when aggregation requires it."""
-    return list(
-        section.search(
+    return [
+        list_row(item) for item in section.search(
             title=title or None,
             libtype=media_type,
             filters=filters or None,
             includeGuids=False,
             **post_filters,
         )
-    )
+    ]
 
 
 def _rating_key(item: Any) -> str | None:
@@ -136,7 +136,7 @@ def _hydrate_items(server: Any, items: list[Any]) -> list[Any]:
         for item in server.fetchItems(chunk):
             key = _rating_key(item)
             if key is not None:
-                hydrated_by_key[key] = item
+                hydrated_by_key[key] = list_row(item)
 
     result: list[Any] = []
     for item in items:
@@ -351,7 +351,7 @@ def _library_summary(
         criteria.get("library"),
         criteria.get("library_id"),
     )
-    filters, post_filters = _build_filters(criteria)
+    filters, post_filters = _build_filters(criteria, client)
     facets = _criterion_values(criteria.get("facets"))
     invalid_facets = [facet for facet in facets if facet not in LIBRARY_SUMMARY_FACETS]
     if invalid_facets:

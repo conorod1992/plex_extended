@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
 from .client import PlexExtendedClient, PlexExtendedError
 from .const import DEFAULT_LIMIT
+from .recent_media import _parse_boundary, _timezone
 from .user_context import PlexUserContext, resolve_user_context
 
 _SECTION_TYPE_BY_MEDIA_TYPE = {
@@ -90,7 +92,7 @@ def _resolve_query_section(
 
     sections = [
         section
-        for section in context.server.library.sections()
+        for section in client._sections(context.server)
         if str(getattr(section, "type", "")) == expected_type
     ]
     if not sections:
@@ -108,7 +110,7 @@ def _resolve_query_section(
     return sections[0]
 
 
-def _build_filters(criteria: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _build_filters(criteria: dict[str, Any], client: PlexExtendedClient | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build Plex server filters and PlexAPI post-filters from typed criteria."""
     filters: dict[str, Any] = {}
     post_filters: dict[str, Any] = {}
@@ -185,7 +187,11 @@ def _build_filters(criteria: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
     ):
         value = criteria.get(input_key)
         if value:
-            filters[plex_key] = str(value)
+            text = str(value).strip()
+            if re.fullmatch(r"-?[0-9]+(?:mon|[smhdwy])", text):
+                filters[plex_key] = text
+            else:
+                filters[plex_key] = _parse_boundary(text, _timezone(client), input_key)
 
     for prefix, plex_attribute in (
         ("critic_rating", "rating"),
@@ -273,6 +279,45 @@ def _serialize_query_item(
     return result
 
 
+def _search_page_matches(
+    section: Any, wanted: int, post_filters: dict[str, Any], **query: Any
+) -> list[Any]:
+    """Page raw rows independently of the remaining number of XML matches."""
+    if not post_filters:
+        return list(section.search(maxresults=wanted, **query))
+
+    # PlexAPI shrinks container_size to the remaining match count, potentially
+    # down to one request per film. Retain its validated key and XML operators.
+    key = section._buildSearchKey(**query)
+    offset = 0
+    previous = None
+    results: list[Any] = []
+    while len(results) < wanted:
+        data = section._server.query(key, headers={
+            "X-Plex-Container-Start": str(offset),
+            "X-Plex-Container-Size": "100",
+        })
+        if not len(data):
+            break
+        if int(data.get("offset", offset)) != offset:
+            raise PlexExtendedError("Plex returned an unexpected library page offset")
+        page = tuple(row.get("ratingKey") for row in data)
+        if previous == page:
+            raise PlexExtendedError("Plex repeated a library page")
+        previous = page
+        for item in section.findItems(data, initpath=key, **post_filters):
+            if data.get("librarySectionID"):
+                item.librarySectionID = int(data.get("librarySectionID"))
+            results.append(item)
+            if len(results) == wanted:
+                return results
+        offset += len(data)
+        total = data.get("totalSize")
+        if (total is not None and offset >= int(total)) or (total is None and len(data) < 100):
+            break
+    return results
+
+
 def _query_library(
     client: PlexExtendedClient,
     criteria: dict[str, Any],
@@ -292,17 +337,16 @@ def _query_library(
         criteria.get("library_id"),
     )
     max_results = client._normalize_limit(criteria.get("limit", DEFAULT_LIMIT))
-    filters, post_filters = _build_filters(criteria)
+    filters, post_filters = _build_filters(criteria, client)
     sort = _build_sort(criteria)
 
-    items = list(section.search(
+    items = _search_page_matches(
+        section, max_results + 1, post_filters,
         title=criteria.get("title") or None,
         sort=sort,
-        maxresults=max_results + 1,
         libtype=media_type,
         filters=filters or None,
-        **post_filters,
-    ))
+    )
 
     include_summary = bool(criteria.get("include_summary", True))
     include_technical = bool(criteria.get("include_technical", False))

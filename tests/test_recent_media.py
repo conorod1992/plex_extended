@@ -335,7 +335,7 @@ def test_episode_filter_works_without_window_in_selected_library() -> None:
          "include_summary": False},
     )
     assert [item["title"] for item in result["results"]] == ["Pilot"]
-    assert tv.recent_calls == [{"maxresults": 1, "libtype": "episode"}]
+    assert tv.recent_calls == [{"maxresults": 2, "libtype": "episode"}]
 
 
 def test_episode_filter_is_consistent_with_and_without_window() -> None:
@@ -415,3 +415,14 @@ def test_history_requires_scope_and_excludes_other_accounts(window):
     household = _recently_watched(client, dict(window, all_users=True))
     assert "accountID" not in server.fetch_calls[-1]["key"]
     assert household["count"] == 2
+
+
+def test_new_episode_opt_in_and_explicit_type_precedence():
+    tv = FakeSection("2", "TV", "show")
+    now = datetime(2026, 9, 8, tzinfo=ZoneInfo("UTC"))
+    tv.items = [_episode("New", 1, 2, now), _episode("Older", 1, 1, now)]
+    client = _client(FakeServer([tv]))
+    assert _recently_added(client, {})["count"] == 0
+    result = _recently_added(client, {"include_new_episodes": True, "limit": 1})
+    assert result["count"] == 1 and result["results_truncated"]
+    assert _recently_added(client, {"include_new_episodes": True, "media_types": ["show"]})["count"] == 0

@@ -109,6 +109,8 @@ Supported criteria include:
 
 `media_type` can be `movie`, `show`, `season`, `episode`, `artist`, `album`, or `track`.
 
+Absolute addition and viewing filters accept ISO dates and timestamps. Dates and times without an offset use the Home Assistant timezone. Relative Plex values such as `30d` still work. These rules also apply to library summaries.
+
 Language/label/country/duplicate/unmatched criteria use Plex server-side filtering. Codec/container/channel filters use PlexAPI-side XML filtering after the server-native candidate query, so very broad technical filters can require more metadata transfer.
 
 If no library is supplied, Plex Extended auto-selects a library only when exactly one compatible library exists. It intentionally exposes a curated typed schema instead of arbitrary raw Plex filter dictionaries.
@@ -201,6 +203,8 @@ The response also provides `remaining_duration_ms` and `remaining_duration_minut
 
 ### `plex_extended.tv_catch_up`
 
+Set `started_only: true` to keep shows with previous viewing activity or an episode in progress for the selected user, even when that activity predates the addition window.
+
 Returns remaining TV episodes across shows for the selected/default Plex user.
 
 ```yaml
@@ -221,6 +225,8 @@ Optional `since`, `before`, and `within_days` fields use added-time semantics: `
 Season 0/specials are excluded by default. Results distinguish never-started and partially watched episodes and report show/result truncation independently. Candidate scans are bounded and report `candidate_scan_truncated` when the safety bound is reached.
 
 ### `plex_extended.recently_added`
+
+Set `include_new_episodes: true` to include episodes added to existing shows alongside newly added shows. Explicit `media_types` and TV grouping take precedence. Check `candidate_scan_truncated` for incomplete scans and `results_truncated` for omitted results.
 
 Returns recently added local media.
 

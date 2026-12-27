@@ -399,3 +399,25 @@ def test_opt_in_stream_details_include_flags_without_private_part_metadata() -> 
     serialized = repr(detailed)
     for private in ("/private", "999", "555", "/subtitle/key"):
         assert private not in serialized
+
+
+def test_browse_truncation_and_available_metadata():
+    rows = [_item("A", "movie", "1"), _item("B", "movie", "2")]
+    rows[0].guids = [SimpleNamespace(id="imdb://tt101"), SimpleNamespace(id="tmdb://123")]
+    rows[0].userRating = 8.5
+    rows[0].originallyAvailableAt = "2024-01-02"
+    server = FakeServer(search_results=rows, history=rows)
+    server.continueWatching = server.library.onDeck = lambda: rows
+    client = _client(server)
+    for limit in (1, 2):
+        for result in (
+            client._search("query", ["movie"], limit, None, False, False),
+            client._on_deck(limit, None, False),
+            client._continue_watching(limit, None, False),
+            client._recently_watched(limit, None, None, None, False, all_users=True),
+        ):
+            assert result["count"] == limit
+            assert result["results_truncated"] is (limit == 1)
+            first = result["results"][0]
+            assert first["imdb_id"] == "tt101" and first["tmdb_id"] == "123"
+            assert first["user_rating"] == 8.5 and first["release_date"] == "2024-01-02"

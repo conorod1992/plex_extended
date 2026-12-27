@@ -285,3 +285,24 @@ def test_candidate_scan_truncation_is_explicit() -> None:
     assert result["candidate_scan_truncated"] is True
     assert result["candidate_scan_limit_per_query"] == _CANDIDATE_SCAN_LIMIT
     assert result["remaining_episode_count"] == _CANDIDATE_SCAN_LIMIT
+
+
+def test_started_only_uses_show_counts_and_progress_in_one_user_context():
+    section = FakeSection("2", "TV")
+    now = datetime(2026, 9, 8, tzinfo=ZoneInfo("UTC"))
+    section.items = [
+        _episode("Started", "1", 1, 2, now),
+        _episode("Unseen", "2", 1, 1, now),
+        _episode("Partial", "3", 1, 1, now, progress=True),
+    ]
+    server = FakeServer([section])
+    calls = []
+
+    def fetch(keys):
+        calls.append(keys)
+        return [SimpleNamespace(ratingKey=k, viewedLeafCount=int(k == 1)) for k in keys]
+
+    server.fetchItems = fetch
+    result = _tv_catch_up(_client(server), {"started_only": True})
+    assert {row["title"] for row in result["results"]} == {"Started", "Partial"}
+    assert calls == [[1, 2]]

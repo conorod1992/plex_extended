@@ -309,6 +309,7 @@ class RecentlyAddedPlexTool(PlexTool):
                 **self._window_fields(),
                 vol.Optional("limit", default=10): LLM_LIMIT,
                 vol.Optional("media_types"): LLM_TYPES,
+                vol.Optional("include_new_episodes", default=False): cv.boolean,
                 vol.Optional("group_tv_by", default="none"): vol.In(
                     RECENT_TV_GROUPINGS
                 ),

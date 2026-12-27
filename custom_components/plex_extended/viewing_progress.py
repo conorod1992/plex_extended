@@ -9,7 +9,7 @@ from typing import Any
 from plexapi.exceptions import Unauthorized
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
+from .client import list_row, PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .user_context import resolve_user_context
 
 
@@ -181,7 +181,7 @@ def _resolve_show(
     if section is None:
         valid_section_ids = {
             str(candidate.key)
-            for candidate in server.library.sections()
+            for candidate in client._sections(server)
             if str(getattr(candidate, "type", "")) == "show"
         }
 
@@ -292,7 +292,7 @@ def _watch_status(
         server=context.server,
     )
 
-    episodes = list(show.episodes())
+    episodes = [list_row(episode) for episode in show.episodes()]
     if not include_specials:
         episodes = [
             episode

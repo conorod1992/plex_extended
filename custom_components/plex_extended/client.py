@@ -6,9 +6,11 @@ import asyncio
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from functools import partial
+from time import monotonic
 from typing import Any, TypeVar
 from urllib.parse import urlencode
 
+from plexapi.base import PlexPartialObject
 from plexapi.exceptions import BadRequest, NotFound, Unauthorized
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
@@ -50,6 +52,13 @@ def positive_rating_key(value: Any) -> int:
     if text.isascii() and text.isdecimal() and len(text) <= 19 and int(text) > 0:
         return int(text)
     raise PlexExtendedError("rating_key must be a positive local Plex numeric ID")
+
+
+def list_row(item: _T) -> _T:
+    """Keep transient Plex list rows partial. Detail requests are explicit."""
+    if isinstance(item, PlexPartialObject):
+        item._autoReload = False
+    return item
 
 
 def _iso(value: Any) -> str | None:
@@ -194,6 +203,17 @@ class PlexExtendedClient:
             raise PlexExtendedConnectionError("Plex client is not connected")
         return self._server
 
+    @staticmethod
+    def _sections(server: PlexServer, *, refresh: bool = False) -> list[Any]:
+        """Expire PlexAPI's cached section index per server and household user."""
+        library = server.library
+        now = monotonic()
+        if refresh or now >= getattr(library, "_plex_extended_expiry", 0):
+            # PlexAPI exposes no public refresh of just the section directory.
+            vars(library).pop("_loadSections", None)
+            library._plex_extended_expiry = now + 300
+        return library.sections()
+
     def _section(
         self,
         library: str | None = None,
@@ -205,7 +225,7 @@ class PlexExtendedClient:
             return None
 
         target_server = server or self._require_server()
-        sections = target_server.library.sections()
+        sections = self._sections(target_server)
 
         if library_id is not None:
             wanted_id = str(library_id)
@@ -322,6 +342,7 @@ class PlexExtendedClient:
         users: dict[int, str] | None = None,
     ) -> dict[str, Any]:
         """Convert a Plex media/history object to compact JSON-safe data."""
+        list_row(item)
         duration = getattr(item, "duration", None)
         view_offset = getattr(item, "viewOffset", None)
         progress = None
@@ -378,6 +399,17 @@ class PlexExtendedClient:
                 else None
             ),
         }
+        data.update({
+            "user_rating": getattr(item, "userRating", None),
+            "release_date": _iso(getattr(item, "originallyAvailableAt", None)),
+        })
+        if kind in {"show", "season"}:
+            data["episode_count"] = getattr(item, "leafCount", None)
+            data["watched_episode_count"] = getattr(item, "viewedLeafCount", None)
+        for guid in getattr(item, "guids", None) or []:
+            provider, _, identifier = str(getattr(guid, "id", "")).partition("://")
+            if provider in {"imdb", "tmdb"} and identifier:
+                data[f"{provider}_id"] = identifier
         if include_summary:
             data["summary"] = getattr(item, "summary", None)
         if include_technical or include_streams:
@@ -415,13 +447,14 @@ class PlexExtendedClient:
         matches = target_server.search(
             query,
             mediatype=mediatype,
-            limit=max_results,
+            limit=max_results + 1,
             sectionId=section_id,
         )
 
         results: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for match in matches:
+            list_row(match)
             match_type = str(getattr(match, "type", ""))
             if match_type not in requested_types:
                 continue
@@ -437,6 +470,8 @@ class PlexExtendedClient:
             if identity in seen:
                 continue
             seen.add(identity)
+            if len(results) == max_results:
+                break
 
             if include_technical:
                 try:
@@ -455,12 +490,11 @@ class PlexExtendedClient:
                     include_technical=include_technical,
                 )
             )
-            if len(results) >= max_results:
-                break
 
         return {
             "success": True,
             "query": query,
+            "results_truncated": len(seen) > max_results,
             "count": len(results),
             "results": results,
         }
@@ -507,9 +541,12 @@ class PlexExtendedClient:
             items = target_server.library.recentlyAdded()
         if types:
             items = [item for item in items if getattr(item, "type", None) in types]
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -628,7 +665,7 @@ class PlexExtendedClient:
         matched: list[Any] = []
         offset = 0
 
-        while len(matched) < max_results:
+        while len(matched) <= max_results:
             page = list(
                 server.fetchItems(
                     history_key,
@@ -646,7 +683,7 @@ class PlexExtendedClient:
                 if types and getattr(item, "type", None) not in types:
                     continue
                 matched.append(item)
-                if len(matched) >= max_results:
+                if len(matched) > max_results:
                     break
 
             if len(page) < HISTORY_PAGE_SIZE:
@@ -655,14 +692,15 @@ class PlexExtendedClient:
 
         return {
             "success": True,
-            "count": len(matched),
+            "results_truncated": len(matched) > max_results,
+            "count": min(len(matched), max_results),
             "results": [
                 self._serialize_history(
                     item,
                     include_summary=include_summary,
                     users=users,
                 )
-                for item in matched
+                for item in matched[:max_results]
             ],
         }
 
@@ -705,9 +743,12 @@ class PlexExtendedClient:
             if section
             else target_server.continueWatching()
         )
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -744,9 +785,12 @@ class PlexExtendedClient:
         max_results = self._normalize_limit(limit)
         section = self._section(library, library_id, target_server)
         items = section.onDeck() if section else target_server.library.onDeck()
-        items = list(items)[:max_results]
+        items = list(items)
+        truncated = len(items) > max_results
+        items = items[:max_results]
         return {
             "success": True,
+            "results_truncated": truncated,
             "count": len(items),
             "results": [
                 self._serialize_item(item, include_summary=include_summary)
@@ -805,7 +849,7 @@ class PlexExtendedClient:
 
     def _list_libraries(self) -> dict[str, Any]:
         """Return available Plex libraries."""
-        sections = self._require_server().library.sections()
+        sections = self._sections(self._require_server(), refresh=True)
         return {
             "success": True,
             "count": len(sections),

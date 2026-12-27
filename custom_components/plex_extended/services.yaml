@@ -827,6 +827,12 @@ tv_catch_up:
       default: false
       selector:
         boolean:
+    started_only:
+      name: Started shows only
+      description: Only include shows with previous viewing activity or an episode in progress.
+      default: false
+      selector:
+        boolean:
     include_in_progress:
       name: Include in-progress episodes
       description: Include partially watched episodes as remaining catch-up items in addition to never-started episodes.
@@ -989,6 +995,12 @@ recently_added:
             - album
             - track
             - collection
+    include_new_episodes:
+      name: Include new episodes
+      description: Include new episodes alongside shows when media types and TV grouping are unspecified.
+      default: false
+      selector:
+        boolean:
     group_tv_by:
       name: Group TV episodes
       description: Collapse recently added TV episodes by show or season. None preserves the normal individual-item behavior.

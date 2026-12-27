@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .client import PlexExtendedClient, PlexExtendedError
+from .client import list_row, PlexExtendedClient, PlexExtendedError
 from .const import DEFAULT_LIMIT, HISTORY_PAGE_SIZE, MAX_LIMIT, RECENT_TV_GROUPINGS
 from .user_context import _effective_selectors, resolve_user_context
 
@@ -289,27 +289,35 @@ def _recently_added(
         criteria.get("library_id"),
         context.server,
     )
-    sections = [selected_section] if selected_section else context.server.library.sections()
+    sections = [selected_section] if selected_section else client._sections(context.server)
     fetch_limit = _recent_fetch_limit(max_results, grouping)
+    scan_truncated = False
+    include_episodes = bool(criteria.get("include_new_episodes", False))
     filters = _added_filters(window)
 
     items: list[Any] = []
     seen: set[tuple[str, str]] = set()
     for section in sections:
-        for media_type in _section_types(section, media_types, grouping):
+        types = _section_types(section, media_types, grouping)
+        if include_episodes and not media_types and types == ["show"]:
+            types.append("episode")
+        for media_type in types:
             if filters:
                 found = section.search(
                     sort="addedAt:desc",
-                    maxresults=fetch_limit,
+                    maxresults=fetch_limit + 1,
                     libtype=media_type,
                     filters=filters,
                 )
             else:
                 found = section.recentlyAdded(
-                    maxresults=fetch_limit,
+                    maxresults=fetch_limit + 1,
                     libtype=media_type,
                 )
-            for item in found:
+            found = list(found)
+            scan_truncated |= len(found) > fetch_limit
+            for item in found[:fetch_limit]:
+                list_row(item)
                 rating_key = getattr(item, "ratingKey", None)
                 item_type = str(getattr(item, "type", ""))
                 identity = (item_type, str(rating_key))
@@ -339,6 +347,11 @@ def _recently_added(
         "success": True,
         "count": len(result_items),
         "media_item_count": underlying_count,
+        "results_truncated": (
+            len(items) > max_results or scan_truncated
+            if grouping == "none" else len(grouped) > max_results
+        ),
+        "candidate_scan_truncated": scan_truncated,
         "group_tv_by": grouping,
         "results": result_items,
     }
@@ -425,7 +438,7 @@ def _recently_watched(
     matched: list[Any] = []
     offset = 0
     lower_boundary_reached = False
-    while len(matched) < max_results and not lower_boundary_reached:
+    while len(matched) <= max_results and not lower_boundary_reached:
         page = list(
             server.fetchItems(
                 history_key,
@@ -451,7 +464,7 @@ def _recently_watched(
             if media_types and getattr(item, "type", None) not in media_types:
                 continue
             matched.append(item)
-            if len(matched) >= max_results:
+            if len(matched) > max_results:
                 break
 
         if len(page) < HISTORY_PAGE_SIZE:
@@ -460,14 +473,15 @@ def _recently_watched(
 
     result: dict[str, Any] = {
         "success": True,
-        "count": len(matched),
+        "results_truncated": len(matched) > max_results,
+        "count": min(len(matched), max_results),
         "results": [
             client._serialize_history(
                 item,
                 include_summary=include_summary,
                 users=users,
             )
-            for item in matched
+            for item in matched[:max_results]
         ],
     }
     result.update(window.response_fields())

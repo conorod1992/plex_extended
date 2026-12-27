@@ -309,3 +309,102 @@ def test_history_and_media_numbering(integration_client):
     row = client._serialize_item(track)
     assert (row["disc"], row["track"]) == (2, 4)
     assert "season" not in row
+
+
+def test_partial_results_and_episode_progress_do_not_fetch_details(integration_client):
+    from plex_contract.viewing_progress import _watch_status
+
+    handler, client = integration_client
+    rows = client._server.playlists()[0].fetchItems("/playlists/9/items", maxresults=10)
+    handler.requests_seen.clear()
+    assert len([client._serialize_item(row) for row in rows]) == 10
+    assert not handler.requests_seen
+    status = _watch_status(client, {"rating_key": "7"})
+    assert status["show"]["episode_count"] == 1
+    assert [path for path, _, _ in handler.requests_seen] == [
+        "/library/metadata/7", "/library/metadata/7/allLeaves",
+    ]
+
+
+def test_sparse_xml_filters_use_fixed_pages_and_preserve_order(integration_client, monkeypatch):
+    from xml.etree.ElementTree import fromstring
+    from plexapi.library import MovieSection
+    from plex_contract.library_query import _search_page_matches
+
+    _, client = integration_client
+    section = MovieSection(client._server, fromstring('<Directory type="movie" key="1"/>'))
+    offsets = []
+
+    def query(key, headers):
+        assert key.startswith("/library/sections/1/all?")
+        assert headers["X-Plex-Container-Size"] == "100"
+        start = int(headers["X-Plex-Container-Start"])
+        offsets.append(start)
+        rows = "".join(
+            f'<Video type="movie" ratingKey="{n}" rating="{9 if n % 250 == 0 else 1}" '
+            f'duration="600000"><Media videoCodec="hevc"/></Video>'
+            for n in range(start, start + 100)
+        )
+        return fromstring(f'<MediaContainer offset="{start}" totalSize="2000">{rows}</MediaContainer>')
+
+    monkeypatch.setattr(client._server, "query", query)
+    filters = {"rating__gte": 8, "duration__gte": 600000, "media__videoCodec__in": ["hevc"]}
+    rows = _search_page_matches(section, 11, filters, libtype="movie")
+    assert [row.ratingKey for row in rows] == list(range(0, 2000, 250))
+    assert offsets == list(range(0, 2000, 100))
+    offsets.clear()
+    assert len(_search_page_matches(section, 2, filters, libtype="movie")) == 2
+    assert offsets == [0, 100, 200]
+
+
+def test_section_discovery_refresh_and_expiry(integration_client, monkeypatch):
+    from xml.etree.ElementTree import fromstring
+    from plex_contract import client as module
+
+    _, client = integration_client
+    clock = [0]
+    monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    rows = ['<Directory type="movie" key="1" title="Movies"/>']
+
+    def query(key):
+        if key == "/library/sections":
+            return fromstring("<MediaContainer>" + "".join(rows) + "</MediaContainer>")
+        return fromstring("<MediaContainer/>")
+
+    monkeypatch.setattr(client._server, "query", query)
+    assert client._list_libraries()["count"] == 1
+    rows.append('<Directory type="show" key="2" title="TV"/>')
+    assert client._list_libraries()["count"] == 2
+    rows.pop()
+    clock[0] += 301
+    assert len(client._sections(client._server)) == 1
+
+
+def test_unwatched_show_request_count_is_independent_of_episode_count(integration_client, monkeypatch):
+    from xml.etree.ElementTree import fromstring
+    from plex_contract.viewing_progress import _watch_status
+
+    _, client = integration_client
+    paths = []
+
+    def query(key, **kwargs):
+        path = urlsplit(key).path
+        paths.append(path)
+        if path == "/library/metadata/7/allLeaves":
+            rows = "".join(
+                f'<Video type="episode" ratingKey="{n}" title="Episode {n}" '
+                f'key="/library/metadata/{n}" index="{n}" parentIndex="1" />'
+                for n in range(101, 201)
+            )
+            return fromstring(f'<MediaContainer size="100">{rows}</MediaContainer>')
+        assert path == "/library/metadata/7"
+        return fromstring(
+            '<MediaContainer size="1"><Directory type="show" title="Series" ratingKey="7" '
+            'key="/library/metadata/7/children" leafCount="100" viewedLeafCount="0"/>'
+            '</MediaContainer>'
+        )
+
+    monkeypatch.setattr(client._server, "query", query)
+    result = _watch_status(client, {"rating_key": "7"})
+    assert result["unwatched_episodes"] == 100
+    assert paths == ["/library/metadata/7", "/library/metadata/7/allLeaves", "/library/metadata/7"]

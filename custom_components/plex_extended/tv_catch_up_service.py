@@ -25,6 +25,7 @@ TV_CATCH_UP_SCHEMA = vol.Schema(
         vol.Optional("before"): vol.All(cv.string, vol.Length(min=1)),
         vol.Optional("within_days"): _WINDOW_DAYS,
         vol.Optional("include_specials", default=False): cv.boolean,
+        vol.Optional("started_only", default=False): cv.boolean,
         vol.Optional("include_in_progress", default=True): cv.boolean,
         vol.Optional("limit", default=DEFAULT_LIMIT): _LIMIT,
         vol.Optional("episode_limit", default=DEFAULT_LIMIT): _LIMIT,

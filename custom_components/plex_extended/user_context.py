@@ -276,7 +276,7 @@ def _validate_user_context(
 ) -> dict[str, Any]:
     """Validate that Plex can operate as a selected user."""
     context = resolve_user_context(client, user_id=user_id)
-    context.server.library.sections()
+    client._sections(context.server)
     return {"user_id": context.user_id, "user": context.user}
 
 

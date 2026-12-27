@@ -6,7 +6,7 @@ from typing import Any
 
 from plexapi.exceptions import Unauthorized
 
-from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
+from .client import PlexExtendedClient, PlexExtendedError, list_row, positive_rating_key
 from .const import CONF_ACCOUNT_TOKEN, DEFAULT_LIMIT
 from .user_context import resolve_user_context
 
@@ -42,6 +42,7 @@ def _compact(data: dict[str, Any]) -> dict[str, Any]:
 
 def _serialize_collection(collection: Any, include_summary: bool) -> dict[str, Any]:
     """Serialize a Plex collection without exposing filesystem/token data."""
+    list_row(collection)
     data: dict[str, Any] = {
         "rating_key": str(getattr(collection, "ratingKey", "")) or None,
         "type": "collection",
@@ -64,6 +65,7 @@ def _serialize_collection(collection: Any, include_summary: bool) -> dict[str, A
 
 def _serialize_playlist(playlist: Any, include_summary: bool) -> dict[str, Any]:
     """Serialize a Plex playlist."""
+    list_row(playlist)
     data: dict[str, Any] = {
         "rating_key": str(getattr(playlist, "ratingKey", "")) or None,
         "type": "playlist",
@@ -87,7 +89,7 @@ def _collection_sections(client: PlexExtendedClient, server: Any, criteria: dict
     selected = client._section(
         criteria.get("library"), criteria.get("library_id"), server
     )
-    sections = [selected] if selected is not None else list(server.library.sections())
+    sections = [selected] if selected is not None else list(client._sections(server))
     return [
         section
         for section in sections
@@ -161,6 +163,7 @@ def _list_collections(client: PlexExtendedClient, criteria: dict[str, Any]) -> d
     collections: list[Any] = []
     for section in _collection_sections(client, context.server, criteria):
         for collection in section.collections():
+            list_row(collection)
             if subtype and str(getattr(collection, "subtype", "")) != subtype:
                 continue
             if title_query and title_query not in str(getattr(collection, "title", "")).casefold():
@@ -404,6 +407,7 @@ def _serialize_watchlist_item(
     local_match_cache: dict[tuple[str, str], list[Any]] | None = None,
 ) -> dict[str, Any]:
     """Serialize online Watchlist metadata and optional local-library matches."""
+    list_row(item)
     data: dict[str, Any] = {
         "type": getattr(item, "type", None),
         "title": getattr(item, "title", None),

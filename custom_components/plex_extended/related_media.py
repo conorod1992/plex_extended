@@ -7,7 +7,7 @@ from typing import Any
 from plexapi.exceptions import NotFound, Unauthorized
 from requests.exceptions import RequestException
 
-from .client import PlexExtendedClient, PlexExtendedError, positive_rating_key
+from .client import list_row, PlexExtendedClient, PlexExtendedError, positive_rating_key
 from .user_context import resolve_user_context
 
 _SUPPORTED_SOURCE_TYPES = {"movie", "show"}
@@ -68,6 +68,7 @@ def _local_related_items(
     eligible_count = 0
 
     for item in items:
+        list_row(item)
         media_type = str(getattr(item, "type", ""))
         rating_key = getattr(item, "ratingKey", None)
         library_id = getattr(item, "librarySectionID", None)

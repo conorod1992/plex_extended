@@ -44,6 +44,7 @@ class TvCatchUpPlexTool(PlexTool):
                 vol.Optional("before"): vol.All(cv.string, vol.Length(min=1)),
                 vol.Optional("within_days"): _WINDOW_DAYS,
                 vol.Optional("include_specials", default=False): cv.boolean,
+                vol.Optional("started_only", default=False): cv.boolean,
                 vol.Optional("include_in_progress", default=True): cv.boolean,
                 vol.Optional("limit", default=10): LLM_LIMIT,
                 vol.Optional("episode_limit", default=5): _EPISODE_LIMIT,
